@@ -10,11 +10,30 @@ android {
         applicationId "com.abhishek.smarttankpro"
         minSdk 26
         targetSdk 34
-        versionCode 1
-        versionName "1.0"
+        versionCode 2
+        versionName "1.1"
+    }
+
+    // Fixed signing key so every new build installs over the old one (no uninstall needed, settings are kept).
+    // The key file is created by the GitHub workflow from .github/aman-debug.keystore.b64. If it is missing, normal debug signing is used.
+    signingConfigs {
+        aman {
+            def ks = rootProject.file('aman-debug.keystore')
+            if (ks.exists()) {
+                storeFile ks
+                storePassword 'android'
+                keyAlias 'amankey'
+                keyPassword 'android'
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            if (rootProject.file('aman-debug.keystore').exists()) {
+                signingConfig signingConfigs.aman
+            }
+        }
         release {
             minifyEnabled false
         }
