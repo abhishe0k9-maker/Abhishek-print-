@@ -35,6 +35,7 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -69,15 +70,15 @@ public class MainActivity extends AppCompatActivity {
     private boolean collateCopies = true, pageNumEnabled = false, maskIdDigits = false, shadowFixOn = false;
     private String watermarkText = "", headerFooterText = "", lastLoadedUriStr = "";
 
-    private int editBright = 0, editContrast = 100, editSat = 100, editWarmth = 0, bgCleanMode = 0, rotationDeg = 0;
+    private int editBright = 0, editContrast = 100, editSat = 100, editWarmth = 0, bgCleanMode = 0, rotationDeg = 0, bgTol = 92;
 
     private LinearLayout outerRoot, rootBox, stickyBar, advContentBox, editorBox, recentRowBox, thumbStripBox, idToolsRow1, idToolsRow2;
     private ScrollView mainScroll;
     private TextView statusTxt, pageTxt, badgeTxt, copyValTxt, advToggleTxt, editToggleTxt, estBadgeTxt;
     private ImageView previewImg;
     private EditText pageRangeEdit;
-    private SeekBar sbBright, sbContrast, sbSat, sbWarmth;
-    private final Button[] modeBtns = new Button[3], colorBtns = new Button[3], presetBtns = new Button[3], orientBtns = new Button[2], bgBtns = new Button[4];
+    private SeekBar sbBright, sbContrast, sbSat, sbWarmth, sbBgTol;
+    private final Button[] modeBtns = new Button[3], colorBtns = new Button[3], presetBtns = new Button[3], orientBtns = new Button[2], bgBtns = new Button[6];
     private Button themeBtn, langBtn, allPagesBtn, clearDocBtn, zoomPreviewBtn, batchScanBtn, printCtaBtn;
     private CheckBox inkSaverCheck, revCheck, collateCheck;
     private Spinner sizeSp, qualSp, scaleSp, marginSp, duplexSp, multiSp;
@@ -90,6 +91,8 @@ public class MainActivity extends AppCompatActivity {
     private final List<Integer> pageOrder = new ArrayList<>();
     private final Map<Integer, Integer> pageRotations = new HashMap<>();
     private final Set<Integer> selectedPages = new LinkedHashSet<>();
+    private final List<Integer> pageClipboard = new ArrayList<>();
+    private String autoRangeText = null;
     private final List<Bitmap> scanBatchPages = new ArrayList<>();
     private Bitmap rawBmp, idFront, idBack, lastIdSourceBmp;
     private int pickTarget = 0; // 0=Normal, 1=AutoID, 2=IDBack2ndFile, 3=Passport
@@ -129,28 +132,55 @@ public class MainActivity extends AppCompatActivity {
                 }
             });
 
+    private Uri camOutUri;
+    private File camOutFile;
+
     private final ActivityResultLauncher<Intent> camLauncher = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(), res -> {
-                if (res.getResultCode() == RESULT_OK && res.getData() != null && res.getData().getExtras() != null) {
-                    Bitmap b = (Bitmap) res.getData().getExtras().get("data");
-                    if (b != null) {
-                        closePdf(); totalPages = 1; rawBmp = b; resetEditsOnly(); setColor(2);
-                        addPageToScanBatch(b);
-                        updateLoadedUiState("Camera Scan Ready (Batch: " + scanBatchPages.size() + " pg)");
+                Bitmap b = null;
+                if (res.getResultCode() == RESULT_OK) {
+                    // Full-resolution photo saved by the camera app into our private cache
+                    try { if (camOutUri != null) b = decodeSampledBitmap(camOutUri, 2400); }
+                    catch (Exception | OutOfMemoryError ignored) {}
+                    // Old fallback: tiny thumbnail returned in the result
+                    if (b == null && res.getData() != null && res.getData().getExtras() != null) {
+                        b = (Bitmap) res.getData().getExtras().get("data");
                     }
+                }
+                try { if (camOutFile != null) camOutFile.delete(); } catch (Exception ignored) {}
+                camOutFile = null; camOutUri = null;
+                if (b != null) {
+                    closePdf(); totalPages = 1; rawBmp = b; resetEditsOnly(); setColor(2);
+                    addPageToScanBatch(b);
+                    updateLoadedUiState("Camera Scan Ready (Batch: " + scanBatchPages.size() + " pg)");
                 }
             });
 
     private final ActivityResultLauncher<String> camPermLauncher = registerForActivityResult(
             new ActivityResultContracts.RequestPermission(), granted -> {
-                if (granted) camLauncher.launch(new Intent(MediaStore.ACTION_IMAGE_CAPTURE));
+                if (granted) startCameraCapture();
                 else Toast.makeText(this, "Camera permission required", Toast.LENGTH_SHORT).show();
             });
 
     private void launchCamera() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
-            camLauncher.launch(new Intent(MediaStore.ACTION_IMAGE_CAPTURE));
+            startCameraCapture();
         else camPermLauncher.launch(Manifest.permission.CAMERA);
+    }
+
+    private void startCameraCapture() {
+        Intent it = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+        try {
+            File dir = new File(getCacheDir(), "camera");
+            dir.mkdirs();
+            camOutFile = new File(dir, "scan_" + System.currentTimeMillis() + ".jpg");
+            camOutUri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", camOutFile);
+            it.putExtra(MediaStore.EXTRA_OUTPUT, camOutUri);
+            it.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception e) {
+            camOutUri = null; camOutFile = null;
+        }
+        camLauncher.launch(it);
     }
 
     private void setupCrashRecovery() {
@@ -427,8 +457,42 @@ public class MainActivity extends AppCompatActivity {
         BitmapFactory.Options decOpts = new BitmapFactory.Options();
         decOpts.inSampleSize = sample;
         decOpts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        Bitmap decoded;
         try (InputStream is = getContentResolver().openInputStream(uri)) {
-            return BitmapFactory.decodeStream(is, null, decOpts);
+            decoded = BitmapFactory.decodeStream(is, null, decOpts);
+        }
+        if (decoded == null) return null;
+        // Phone photos store rotation in EXIF; without this they print sideways.
+        Matrix fix = exifFixMatrix(uri);
+        if (fix != null) {
+            try {
+                return Bitmap.createBitmap(decoded, 0, 0, decoded.getWidth(), decoded.getHeight(), fix, true);
+            } catch (OutOfMemoryError oom) {
+                return decoded;
+            }
+        }
+        return decoded;
+    }
+
+    private Matrix exifFixMatrix(Uri uri) {
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            if (is == null) return null;
+            android.media.ExifInterface exif = new android.media.ExifInterface(is);
+            int o = exif.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL);
+            Matrix m = new Matrix();
+            switch (o) {
+                case android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL: m.setScale(-1, 1); break;
+                case android.media.ExifInterface.ORIENTATION_ROTATE_180: m.setRotate(180); break;
+                case android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL: m.setRotate(180); m.postScale(-1, 1); break;
+                case android.media.ExifInterface.ORIENTATION_TRANSPOSE: m.setRotate(90); m.postScale(-1, 1); break;
+                case android.media.ExifInterface.ORIENTATION_ROTATE_90: m.setRotate(90); break;
+                case android.media.ExifInterface.ORIENTATION_TRANSVERSE: m.setRotate(-90); m.postScale(-1, 1); break;
+                case android.media.ExifInterface.ORIENTATION_ROTATE_270: m.setRotate(-90); break;
+                default: return null;
+            }
+            return m;
+        } catch (Exception e) {
+            return null;
         }
     }
 
@@ -532,6 +596,7 @@ public class MainActivity extends AppCompatActivity {
             try { if (pdfRen != null) { pdfRen.close(); pdfRen = null; } if (pdfFd != null) { pdfFd.close(); pdfFd = null; } } catch (Exception ignored) {}
         }
         pdfThumbs.clear(); pageOrder.clear(); pageRotations.clear(); selectedPages.clear();
+        pageClipboard.clear(); autoRangeText = null;
         if (thumbStripBox != null) thumbStripBox.removeAllViews();
         if (allPagesBtn != null) allPagesBtn.setVisibility(View.GONE);
     }
@@ -942,27 +1007,31 @@ public class MainActivity extends AppCompatActivity {
             editToggleTxt.setText(editorOpen ? "Photo & Page Editor (Hide)  -" : "Photo & Page Editor (Light, Tone, BG Change)  +");
         });
 
-        editorBox.addView(lbl("Background Change / Clean:"));
+        editorBox.addView(lbl("Background Remove / Change (works best on plain backgrounds):"));
+        String[] bgNames = {"Original", "White Paper", "Studio White", "Blue BG", "Red BG", "Gray BG"};
         LinearLayout bgBar = new LinearLayout(this);
-        String[] bgNames = {"Original", "White Paper", "Studio White", "Blue BG"};
-        for (int i = 0; i < 4; i++) {
+        LinearLayout bgBar2 = new LinearLayout(this); bgBar2.setPadding(0, dp(4), 0, 0);
+        for (int i = 0; i < 6; i++) {
             final int idx = i;
             Button bb = new Button(this);
             bb.setText(bgNames[i]); bb.setAllCaps(false); bb.setSingleLine(true); bb.setTextSize(11); bb.setTypeface(null, Typeface.BOLD);
             bb.setPadding(dp(4), 0, dp(4), 0); bb.setMinHeight(0); bb.setMinimumHeight(0);
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(34), 1f);
-            if (i < 3) blp.setMargins(0, 0, dp(4), 0);
+            if (i % 3 != 2) blp.setMargins(0, 0, dp(4), 0);
             bb.setLayoutParams(blp);
             bb.setOnClickListener(v -> { bgCleanMode = idx; refreshBgBtnsUi(); applyEditsToPreview(); });
-            bgBtns[i] = bb; bgBar.addView(bb);
+            bgBtns[i] = bb;
+            if (i < 3) bgBar.addView(bb); else bgBar2.addView(bb);
         }
         editorBox.addView(bgBar);
+        editorBox.addView(bgBar2);
         refreshBgBtnsUi();
 
         sbBright = addEditorSlider(editorBox, "Lighting / Brightness", 200, 100, val -> { editBright = val - 100; applyEditsToPreview(); });
         sbContrast = addEditorSlider(editorBox, "Dark / Light Contrast", 150, 50, val -> { editContrast = val + 50; applyEditsToPreview(); });
         sbSat = addEditorSlider(editorBox, "Color / Saturation", 200, 100, val -> { editSat = val; applyEditsToPreview(); });
         sbWarmth = addEditorSlider(editorBox, "Color Tone (Cool <-> Warm)", 100, 50, val -> { editWarmth = val - 50; applyEditsToPreview(); });
+        sbBgTol = addEditorSlider(editorBox, "Background Remove Strength (raise if old background remains)", 180, 72, val -> { bgTol = val + 20; applyEditsToPreview(); });
 
         LinearLayout edActRow = new LinearLayout(this); edActRow.setPadding(0, dp(8), 0, 0);
         edActRow.addView(cleanBtn("Rotate 90°", "#EFF6FF", "#1D4ED8", v -> { rotationDeg = (rotationDeg + 90) % 360; applyEditsToPreview(); }));
@@ -1197,12 +1266,12 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void resetEditsOnly() {
-        editBright = 0; editContrast = 100; editSat = 100; editWarmth = 0; bgCleanMode = 0; rotationDeg = 0; shadowFixOn = false;
-        if (sbBright != null) { sbBright.setProgress(100); sbContrast.setProgress(50); sbSat.setProgress(100); sbWarmth.setProgress(50); refreshBgBtnsUi(); }
+        editBright = 0; editContrast = 100; editSat = 100; editWarmth = 0; bgCleanMode = 0; rotationDeg = 0; shadowFixOn = false; bgTol = 92;
+        if (sbBright != null) { sbBright.setProgress(100); sbContrast.setProgress(50); sbSat.setProgress(100); sbWarmth.setProgress(50); if (sbBgTol != null) sbBgTol.setProgress(72); refreshBgBtnsUi(); }
     }
 
     private void refreshBgBtnsUi() {
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < bgBtns.length; i++) {
             boolean act = (i == bgCleanMode);
             bgBtns[i].setBackground(bg(act ? Color.parseColor("#0F5A9C") : Color.parseColor("#F1F5F9"), 0, 0, 8));
             bgBtns[i].setTextColor(act ? Color.WHITE : Color.parseColor("#334155"));
@@ -1269,7 +1338,10 @@ public class MainActivity extends AppCompatActivity {
             int brg = (((c1 >> 16) & 0xFF) + ((c2 >> 16) & 0xFF)) / 2;
             int bgg = (((c1 >> 8) & 0xFF) + ((c2 >> 8) & 0xFF)) / 2;
             int bbg = ((c1 & 0xFF) + (c2 & 0xFF)) / 2;
-            int targetBg = (bgCleanMode == 3) ? Color.parseColor("#D6EAFF") : Color.WHITE;
+            int targetBg = Color.WHITE;
+            if (bgCleanMode == 3) targetBg = Color.parseColor("#D6EAFF");
+            else if (bgCleanMode == 4) targetBg = Color.parseColor("#E04B4B");
+            else if (bgCleanMode == 5) targetBg = Color.parseColor("#D9DDE3");
             for (int i = 0; i < px.length; i++) {
                 int v = px[i], r = (v >> 16) & 0xFF, g = (v >> 8) & 0xFF, b = v & 0xFF;
                 int lum = (r * 77 + g * 150 + b * 29) >> 8;
@@ -1278,7 +1350,7 @@ public class MainActivity extends AppCompatActivity {
                     px[i] = Color.WHITE;
                 } else if (bgCleanMode == 1) {
                     if (lum > 182 && dif < 45) px[i] = Color.WHITE;
-                } else if (bgCleanMode >= 2 && Math.abs(r - brg) + Math.abs(g - bgg) + Math.abs(b - bbg) < 92) {
+                } else if (bgCleanMode >= 2 && Math.abs(r - brg) + Math.abs(g - bgg) + Math.abs(b - bbg) < bgTol) {
                     px[i] = targetBg;
                 }
             }
@@ -1370,7 +1442,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void updateEstBadge() {
-        int pages = (pdfRen != null) ? Math.max(1, selectedPages.size()) : 1;
+        int pages = 1;
+        if (pdfRen != null) { pages = 0; for (int p : pageOrder) if (selectedPages.contains(p)) pages++; pages = Math.max(1, pages); }
         estBadgeTxt.setText(copyCount + (hindiUi ? " कॉपी • " : " Copy • ") + pages + (hindiUi ? " पेज\n" : " Pg\n")
                 + (inkSaverOn ? "Ink Saver" : "Standard"));
     }
@@ -1635,10 +1708,55 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void syncRangeTextFromSelection() {
-        if (selectedPages.size() == totalPages) { pageRangeEdit.setText(""); return; }
+        boolean all = true;
+        for (int p : pageOrder) if (!selectedPages.contains(p)) { all = false; break; }
+        if (all) { autoRangeText = null; pageRangeEdit.setText(""); return; }
         List<String> nums = new ArrayList<>();
         for (int p : pageOrder) if (selectedPages.contains(p)) nums.add(String.valueOf(p + 1));
-        pageRangeEdit.setText(TextUtils.join(",", nums));
+        autoRangeText = TextUtils.join(",", nums);
+        pageRangeEdit.setText(autoRangeText);
+    }
+
+    private List<Integer> selectedInOrder() {
+        List<Integer> l = new ArrayList<>();
+        for (int p : pageOrder) if (selectedPages.contains(p)) l.add(p);
+        return l;
+    }
+
+    private boolean isPageOrderEdited() {
+        if (pageOrder.size() != totalPages) return true;
+        for (int i = 0; i < pageOrder.size(); i++) if (pageOrder.get(i) != i) return true;
+        return false;
+    }
+
+    private void copySelectedPages() {
+        List<Integer> sel = selectedInOrder();
+        if (sel.isEmpty()) { Toast.makeText(this, "Select pages first (tick the boxes)", Toast.LENGTH_SHORT).show(); return; }
+        pageClipboard.clear(); pageClipboard.addAll(sel);
+        Toast.makeText(this, sel.size() + " page(s) copied", Toast.LENGTH_SHORT).show();
+    }
+
+    private void removeSelectedPages(boolean cut) {
+        List<Integer> sel = selectedInOrder();
+        if (sel.isEmpty()) { Toast.makeText(this, "Select pages first (tick the boxes)", Toast.LENGTH_SHORT).show(); return; }
+        List<Integer> remaining = new ArrayList<>();
+        for (int p : pageOrder) if (!selectedPages.contains(p)) remaining.add(p);
+        if (remaining.isEmpty()) { Toast.makeText(this, "At least one page must remain", Toast.LENGTH_SHORT).show(); return; }
+        if (cut) { pageClipboard.clear(); pageClipboard.addAll(sel); }
+        pageOrder.clear(); pageOrder.addAll(remaining);
+        selectedPages.clear(); selectedPages.addAll(remaining);
+        Toast.makeText(this, sel.size() + (cut ? " page(s) cut — use Paste" : " page(s) removed"), Toast.LENGTH_SHORT).show();
+    }
+
+    private void pasteClipboardPages() {
+        if (pageClipboard.isEmpty()) { Toast.makeText(this, "Nothing copied yet", Toast.LENGTH_SHORT).show(); return; }
+        int insertAt = pageOrder.size();
+        int lastSel = -1;
+        for (int i = 0; i < pageOrder.size(); i++) if (selectedPages.contains(pageOrder.get(i))) lastSel = i;
+        if (lastSel >= 0) insertAt = lastSel + 1;
+        pageOrder.addAll(insertAt, pageClipboard);
+        selectedPages.addAll(pageClipboard);
+        Toast.makeText(this, pageClipboard.size() + " page(s) pasted", Toast.LENGTH_SHORT).show();
     }
 
     // SPEED PATCH (Fix #1): Async Zoom Inspector properly renders Next/Prev PDF pages on pdfEx!
@@ -1791,11 +1909,55 @@ public class MainActivity extends AppCompatActivity {
         };
         populateRows.run();
 
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout selRow = new LinearLayout(this); selRow.setPadding(dp(12), dp(10), dp(12), 0);
+        selRow.addView(cleanBtn("All", "#EFF6FF", "#1D4ED8", v -> { selectedPages.clear(); selectedPages.addAll(pageOrder); populateRows.run(); }));
+        gap(selRow, 4);
+        selRow.addView(cleanBtn("None", "#F1F5F9", "#334155", v -> { selectedPages.clear(); populateRows.run(); }));
+        gap(selRow, 4);
+        selRow.addView(cleanBtn("Odd", "#FEF3C7", "#92400E", v -> {
+            selectedPages.clear();
+            for (int p : pageOrder) if ((p + 1) % 2 == 1) selectedPages.add(p);
+            populateRows.run();
+        }));
+        gap(selRow, 4);
+        selRow.addView(cleanBtn("Even", "#E0F2FE", "#075985", v -> {
+            selectedPages.clear();
+            for (int p : pageOrder) if ((p + 1) % 2 == 0) selectedPages.add(p);
+            populateRows.run();
+        }));
+        gap(selRow, 4);
+        selRow.addView(cleanBtn("Invert", "#F3E8FF", "#6D28D9", v -> {
+            Set<Integer> flipped = new LinkedHashSet<>();
+            for (int p : pageOrder) if (!selectedPages.contains(p)) flipped.add(p);
+            selectedPages.clear(); selectedPages.addAll(flipped);
+            populateRows.run();
+        }));
+        root.addView(selRow);
+
+        LinearLayout actRow = new LinearLayout(this); actRow.setPadding(dp(12), dp(6), dp(12), dp(6));
+        actRow.addView(cleanBtn("Copy", "#DCFCE7", "#166534", v -> copySelectedPages()));
+        gap(actRow, 4);
+        actRow.addView(cleanBtn("Cut", "#FEE2E2", "#991B1B", v -> { removeSelectedPages(true); populateRows.run(); }));
+        gap(actRow, 4);
+        actRow.addView(cleanBtn("Paste", "#DBEAFE", "#1E40AF", v -> { pasteClipboardPages(); populateRows.run(); }));
+        gap(actRow, 4);
+        actRow.addView(cleanBtn("Delete", "#FECACA", "#7F1D1D", v -> { removeSelectedPages(false); populateRows.run(); }));
+        root.addView(actRow);
+
+        sv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(330)));
+        root.addView(sv);
+
         dlgRef[0] = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
-                .setTitle("Page Manager (" + totalPages + " Pages — Reorder / Rotate / Split)")
-                .setView(sv)
-                .setNeutralButton("Save Edited PDF", (d, w) -> saveReorderedOrCompressedPdf(150))
-                .setPositiveButton("Done", (d, w) -> { syncRangeTextFromSelection(); refreshThumbStrip(); updateEstBadge(); })
+                .setTitle("Page Manager (" + totalPages + " Pages — Select / Copy / Cut / Reorder)")
+                .setView(root)
+                .setNeutralButton("Save Edited PDF", (d, w) -> { syncRangeTextFromSelection(); refreshThumbStrip(); updateEstBadge(); saveReorderedOrCompressedPdf(150); })
+                .setPositiveButton("Done", (d, w) -> {
+                    syncRangeTextFromSelection(); refreshThumbStrip(); updateEstBadge();
+                    if (allPagesBtn != null) allPagesBtn.setText("Pages (" + pageOrder.size() + ")");
+                })
                 .create();
         dlgRef[0].show();
     }
@@ -1963,7 +2125,7 @@ public class MainActivity extends AppCompatActivity {
                 b = renderSinglePdfPage(ren, 0);
                 ren.close(); fd.close();
             } else {
-                try (InputStream is = getContentResolver().openInputStream(uri)) { b = BitmapFactory.decodeStream(is); }
+                b = decodeSampledBitmap(uri, 2200);
             }
             if (b != null) {
                 if (idFront == null && lastIdSourceBmp != null) idFront = autoTrimWhitespace(lastIdSourceBmp);
@@ -2400,11 +2562,12 @@ public class MainActivity extends AppCompatActivity {
 
     private List<Integer> parsePageIndices(int total) {
         String txt = pageRangeEdit.getText().toString().trim().toLowerCase();
-        if (txt.isEmpty() || txt.equals("all")) {
+        boolean autoText = autoRangeText != null && txt.equals(autoRangeText);
+        if (txt.isEmpty() || txt.equals("all") || autoText) {
             if (pdfRen != null && !pageOrder.isEmpty()) {
                 List<Integer> ordered = new ArrayList<>();
                 for (int idx : pageOrder) if (selectedPages.contains(idx)) ordered.add(idx);
-                if (!ordered.isEmpty()) return ordered;
+                return ordered;
             }
             List<Integer> all = new ArrayList<>();
             for (int i = 0; i < total; i++) all.add(i);
@@ -2534,8 +2697,10 @@ public class MainActivity extends AppCompatActivity {
                 boolean wantEven = (dupMode == 2) || (dupMode == 3) || (dupMode == 4 && isAutoStep2);
                 boolean reverseEven = (dupMode == 2) || (dupMode == 4 && isAutoStep2);
 
-                for (int idx : rawList) {
-                    int pn = idx + 1;
+                final boolean useWorkingPos = (pdfRen != null) && isPageOrderEdited();
+                for (int k = 0; k < rawList.size(); k++) {
+                    int idx = rawList.get(k);
+                    int pn = useWorkingPos ? (k + 1) : (idx + 1);
                     if (wantOdd) { if (pn % 2 == 1) list.add(idx); }
                     else if (wantEven) { if (pn % 2 == 0) list.add(idx); }
                     else list.add(idx);
@@ -2545,7 +2710,7 @@ public class MainActivity extends AppCompatActivity {
                 if (cancelPrintRequested) throw new Exception("Job cancelled by user.");
 
                 uiHandler.post(() -> { progTxt.setText("Rendering 300 DPI pages..."); bar.setProgress(28); });
-                List<Bitmap> oneSet = new ArrayList<>();
+                PrintSheets oneSet = new PrintSheets();
                 int dpi = 300;
                 int sw = Math.round(ptW * dpi / 72f);
                 int sh = Math.round(ptH * dpi / 72f);
@@ -2609,11 +2774,11 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }
 
-                List<Bitmap> finalSheets = new ArrayList<>();
+                PrintSheets finalSheets = new PrintSheets();
                 if (collate) {
-                    for (int c = 0; c < copies; c++) finalSheets.addAll(oneSet);
+                    for (int c = 0; c < copies; c++) for (int si = 0; si < oneSet.size(); si++) finalSheets.addFrom(oneSet, si);
                 } else {
-                    for (Bitmap b : oneSet) for (int c = 0; c < copies; c++) finalSheets.add(b);
+                    for (int si = 0; si < oneSet.size(); si++) for (int c = 0; c < copies; c++) finalSheets.addFrom(oneSet, si);
                 }
                 if (cancelPrintRequested) throw new Exception("Job cancelled.");
 
@@ -2659,9 +2824,7 @@ public class MainActivity extends AppCompatActivity {
                     if (!printed && !cancelPrintRequested && finalSheets.size() == 1) {
                         try {
                             uiHandler.post(() -> { progTxt.setText("Sending Direct JPEG to HP 589..."); bar.setProgress(88); });
-                            ByteArrayOutputStream jpgOut = new ByteArrayOutputStream();
-                            finalSheets.get(0).compress(Bitmap.CompressFormat.JPEG, 95, jpgOut);
-                            byte[] pkt = buildIppPacket(printerIp, jpgOut.toByteArray(), "image/jpeg", isColor, qualVal);
+                            byte[] pkt = buildIppPacket(printerIp, finalSheets.firstJpeg(), "image/jpeg", isColor, qualVal);
                             sendIpp(printerIp, pkt);
                             printed = true;
                         } catch (Exception ex) { lastErr = "JPEG: " + ex.getMessage(); }
@@ -2750,10 +2913,12 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private byte[] buildPwgRaster(List<Bitmap> pages, boolean isColor, int dpi, int ptW, int ptH, int qual) throws IOException {
+    private byte[] buildPwgRaster(PrintSheets pages, boolean isColor, int dpi, int ptW, int ptH, int qual) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         out.write(new byte[]{'R', 'a', 'S', '2'});
-        for (Bitmap bmp : pages) {
+        for (int pageIdx = 0; pageIdx < pages.size(); pageIdx++) {
+            Bitmap bmp = pages.get(pageIdx);
+            if (bmp == null) throw new IOException("Could not read page " + (pageIdx + 1));
             int w = bmp.getWidth(), h = bmp.getHeight();
             ByteBuffer hdr = ByteBuffer.allocate(1796).order(ByteOrder.BIG_ENDIAN);
             hdr.put("PwgRaster".getBytes(StandardCharsets.US_ASCII));
@@ -2813,24 +2978,13 @@ public class MainActivity extends AppCompatActivity {
                 }
                 y += repLines;
             }
+            bmp.recycle();
         }
         return out.toByteArray();
     }
 
-    private byte[] buildSheetsPdfBytes(List<Bitmap> sheets, int ptW, int ptH) throws IOException {
-        PdfDocument doc = new PdfDocument();
-        try {
-            for (int i = 0; i < sheets.size(); i++) {
-                PdfDocument.Page pg = doc.startPage(new PdfDocument.PageInfo.Builder(ptW, ptH, i + 1).create());
-                pg.getCanvas().drawBitmap(sheets.get(i), null, new Rect(0, 0, ptW, ptH), new Paint(Paint.FILTER_BITMAP_FLAG));
-                doc.finishPage(pg);
-            }
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            doc.writeTo(baos);
-            return baos.toByteArray();
-        } finally {
-            doc.close();
-        }
+    private byte[] buildSheetsPdfBytes(PrintSheets sheets, int ptW, int ptH) throws IOException {
+        return sheets.toPdf(ptW, ptH);
     }
 
     private byte[] buildIppPacket(String ip, byte[] docBytes, String docFormat, boolean isColor, int qual) throws IOException {
