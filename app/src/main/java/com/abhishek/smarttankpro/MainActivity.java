@@ -2446,11 +2446,11 @@ public class MainActivity extends AppCompatActivity {
             if (xml == null) xml = fetchPrinterXml("http://" + printerIp + "/DevMgmt/ConsumableConfigDyn.xml");
             int kPct = -1, cPct = -1, mPct = -1, yPct = -1;
             if (xml != null) {
-                Matcher mLabel = Pattern.compile("<dd:ConsumableLabelCode>([^<]+)</dd:ConsumableLabelCode>").matcher(xml);
-                Matcher mPct = Pattern.compile("<dd:ConsumablePercentageLevelRemaining>(\\d+)</dd:ConsumablePercentageLevelRemaining>").matcher(xml);
-                while (mLabel.find()) {
-                    String code = mLabel.group(1);
-                    int pct = mPct.find() ? Integer.parseInt(mPct.group(1)) : -1;
+                Matcher labelMatcher = Pattern.compile("<dd:ConsumableLabelCode>([^<]+)</dd:ConsumableLabelCode>").matcher(xml);
+                Matcher pctMatcher = Pattern.compile("<dd:ConsumablePercentageLevelRemaining>(\\d+)</dd:ConsumablePercentageLevelRemaining>").matcher(xml);
+                while (labelMatcher.find()) {
+                    String code = labelMatcher.group(1);
+                    int pct = pctMatcher.find() ? Integer.parseInt(pctMatcher.group(1)) : -1;
                     if (code.contains("C")) cPct = pct;
                     else if (code.contains("M")) mPct = pct;
                     else if (code.contains("Y")) yPct = pct;
