@@ -140,6 +140,10 @@ public class MainActivity extends AppCompatActivity {
     private boolean xeroxAfterScan = false;
     private volatile Network activeCellularNetwork = null;
     private ConnectivityManager.NetworkCallback cellularNetCallback = null;
+    private final List<Runnable> langUpdaters = new ArrayList<>();
+    private final List<Runnable> themeUpdaters = new ArrayList<>();
+    private volatile boolean cancelScanRequested = false;
+    private volatile String activeScanJobUrl = null;
 
     private ParcelFileDescriptor pdfFd;
     private PdfRenderer pdfRen;
@@ -335,6 +339,12 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private String tr(String en, String hi) { return hindiUi ? hi : en; }
+
+    private <T extends TextView> T bindTr(T tv, String en, String hi) {
+        tv.setText(tr(en, hi));
+        langUpdaters.add(() -> tv.setText(tr(en, hi)));
+        return tv;
+    }
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -1239,20 +1249,18 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout heroCard = card();
         heroCard.setPadding(dp(16), dp(18), dp(16), dp(16));
 
-        TextView heroTitle = new TextView(this);
-        heroTitle.setText(tr("What do you want to print?", "आज क्या प्रिंट करना है?"));
+        TextView heroTitle = bindTr(new TextView(this), "What do you want to print?", "आज क्या प्रिंट करना है?");
         heroTitle.setTextSize(17); heroTitle.setTypeface(null, Typeface.BOLD);
         heroTitle.setTextColor(Color.parseColor("#0F172A"));
         heroCard.addView(heroTitle);
 
-        TextView heroSub = new TextView(this);
-        heroSub.setText(tr("Open any PDF or Photo — or scan cleanly with AI.", "कोई भी PDF/फ़ोटो चुनें या AI से साफ़ स्कैन करें।"));
+        TextView heroSub = bindTr(new TextView(this), "Open any PDF or Photo — or scan cleanly with AI.", "कोई भी PDF/फ़ोटो चुनें या AI से साफ़ स्कैन करें।");
         heroSub.setTextSize(12); heroSub.setTextColor(Color.parseColor("#64748B"));
         heroSub.setPadding(0, dp(3), 0, dp(14));
+        heroSub.setTag("sub_text");
         heroCard.addView(heroSub);
 
-        Button openHeroBtn = new Button(this);
-        openHeroBtn.setText(tr("Open PDF or Photo", "PDF या फ़ोटो खोलें"));
+        Button openHeroBtn = bindTr(new Button(this), "Open PDF or Photo", "PDF या फ़ोटो खोलें");
         openHeroBtn.setAllCaps(false); openHeroBtn.setTextSize(15); openHeroBtn.setTypeface(null, Typeface.BOLD);
         openHeroBtn.setTextColor(Color.WHITE);
         openHeroBtn.setBackground(grad(Color.parseColor("#1D4ED8"), Color.parseColor("#0284C7"), 16));
@@ -1265,27 +1273,27 @@ public class MainActivity extends AppCompatActivity {
         heroCard.addView(openHeroBtn);
 
         LinearLayout heroPair = new LinearLayout(this); heroPair.setPadding(0, dp(10), 0, 0);
-        heroPair.addView(makeHeroActionTile(tr("AI Smart Scan", "AI स्मार्ट स्कैन"), tr("Auto-crop & clean", "ऑटो क्रॉप व साफ़"), 3, "#DCFCE7", "#15803D", v -> launchAiSmartScan(false)));
+        heroPair.addView(makeHeroActionTile("AI Smart Scan", "AI स्मार्ट स्कैन", "Auto-crop & clean", "ऑटो क्रॉप व साफ़", 3, "#DCFCE7", "#15803D", "#064E3B", "#6EE7B7", v -> launchAiSmartScan(false)));
         gap(heroPair, 10);
-        heroPair.addView(makeHeroActionTile(tr("1-Tap Xerox", "1-टैप ज़ेरॉक्स"), tr("Instant photocopy", "तुरंत फ़ोटोकॉपी"), 7, "#FEF3C7", "#B45309", v -> launchAiSmartScan(true)));
+        heroPair.addView(makeHeroActionTile("1-Tap Xerox", "1-टैप ज़ेरॉक्स", "Instant photocopy", "तुरंत फ़ोटोकॉपी", 7, "#FEF3C7", "#B45309", "#451A03", "#FCD34D", v -> launchAiSmartScan(true)));
         heroCard.addView(heroPair);
         emptyDashBox.addView(heroCard);
 
-        emptyDashBox.addView(makeSectionHeading(tr("Quick Shortcuts", "त्वरित शॉर्टकट")));
+        emptyDashBox.addView(bindTr(makeSectionHeading("Quick Shortcuts"), "Quick Shortcuts", "त्वरित शॉर्टकट"));
         HorizontalScrollView scScroll = new HorizontalScrollView(this);
         scScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout scStrip = new LinearLayout(this); scStrip.setOrientation(LinearLayout.HORIZONTAL); scStrip.setPadding(0, dp(2), 0, dp(6));
-        scStrip.addView(makeShortcutPill("ID Card Auto", "#FEF3C7", "#92400E", v -> idDialog()));
-        scStrip.addView(makeShortcutPill("Passport Sheet", "#FCE7F3", "#BE185D", v -> startPassportSheet()));
-        scStrip.addView(makeShortcutPill("Printer Scan", "#CFFAFE", "#0E7490", v -> openPrinterScannerDialog()));
-        scStrip.addView(makeShortcutPill("Unlock PDF", "#FEE2E2", "#B91C1C", v -> { unlockedPdfPickMode = 1; picker.launch(new String[]{"application/pdf"}); }));
-        scStrip.addView(makeShortcutPill("Web Print", "#E0F2FE", "#0369A1", v -> openInAppWebBrowserPrint("https://www.google.com")));
-        scStrip.addView(makeShortcutPill("Templates", "#EDE9FE", "#6D28D9", v -> openTemplatesDialog()));
+        scStrip.addView(makeThemedShortcutPill("Printer Scan", "प्रिंटर स्कैन", "#CFFAFE", "#0E7490", "#083344", "#67E8F9", v -> openPrinterScannerDialog()));
+        scStrip.addView(makeThemedShortcutPill("ID Card Auto", "ID कार्ड ऑटो", "#FEF3C7", "#92400E", "#451A03", "#FCD34D", v -> idDialog()));
+        scStrip.addView(makeThemedShortcutPill("Passport Sheet", "पासपोर्ट शीट", "#FCE7F3", "#BE185D", "#500724", "#F9A8D4", v -> startPassportSheet()));
+        scStrip.addView(makeThemedShortcutPill("Unlock PDF", "PDF अनलॉक", "#FEE2E2", "#B91C1C", "#450A0A", "#FCA5A5", v -> { unlockedPdfPickMode = 1; picker.launch(new String[]{"application/pdf"}); }));
+        scStrip.addView(makeThemedShortcutPill("Web Print", "वेब प्रिंट", "#E0F2FE", "#0369A1", "#0C4A6E", "#7DD3FC", v -> openInAppWebBrowserPrint("https://www.google.com")));
+        scStrip.addView(makeThemedShortcutPill("Templates", "टेम्पलेट्स", "#EDE9FE", "#6D28D9", "#2E1065", "#C4B5FD", v -> openTemplatesDialog()));
         scScroll.addView(scStrip);
         emptyDashBox.addView(scScroll);
 
         LinearLayout recCard = card();
-        recCard.addView(secTitle(tr("Jump Back In (Recent)", "हाल की फ़ाइलें")));
+        recCard.addView(bindTr(secTitle("Jump Back In (Recent)"), "Jump Back In (Recent)", "हाल की फ़ाइलें"));
         recentRowBox = new LinearLayout(this);
         recentRowBox.setOrientation(LinearLayout.HORIZONTAL);
         recCard.addView(recentRowBox);
@@ -1307,7 +1315,7 @@ public class MainActivity extends AppCompatActivity {
         pageTxt.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         pTop.addView(pageTxt);
 
-        Button editQuickBtn = makeSmallChip(tr("Edit", "एडिट"), "#EDE9FE", "#6D28D9", v -> openStudioBottomSheet());
+        Button editQuickBtn = bindTr(makeSmallChip("Edit", "#EDE9FE", "#6D28D9", v -> openStudioBottomSheet()), "Edit", "एडिट");
         pTop.addView(editQuickBtn);
 
         allPagesBtn = makeSmallChip("Pages", "#EFF6FF", "#1D4ED8", v -> openAllPagesListDialog());
@@ -1360,9 +1368,9 @@ public class MainActivity extends AppCompatActivity {
         pCard.addView(idToolsRow2);
 
         LinearLayout saveRow = new LinearLayout(this); saveRow.setPadding(0, dp(8), 0, 0);
-        saveRow.addView(iconTile(tr("Save JPG", "JPG सेव"), 8, "#DCFCE7", "#166534", v -> saveCurrentAsJpg()));
+        saveRow.addView(bindTr(iconTile("Save JPG", 8, "#DCFCE7", "#166534", v -> saveCurrentAsJpg()), "Save JPG", "JPG सेव"));
         gap(saveRow, 8);
-        saveRow.addView(iconTile(tr("Save PDF", "PDF सेव"), 8, "#DBEAFE", "#1E40AF", v -> saveCurrentAsPdf()));
+        saveRow.addView(bindTr(iconTile("Save PDF", 8, "#DBEAFE", "#1E40AF", v -> saveCurrentAsPdf()), "Save PDF", "PDF सेव"));
         pCard.addView(saveRow);
         workspaceBox.addView(pCard);
 
@@ -1409,12 +1417,13 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout fBar = new LinearLayout(this);
         fBar.setOrientation(LinearLayout.HORIZONTAL);
         fBar.setPadding(0, dp(2), 0, dp(10));
-        String[] filterNames = {"All", "PDF", "Photo & AI", "ID & Exam", "Templates & QR"};
+        String[] filterEn = {"All", "PDF", "Photo & AI", "ID & Exam", "Templates & QR"};
+        String[] filterHi = {"सभी", "PDF", "फ़ोटो व AI", "ID व परीक्षा", "टेम्पलेट व QR"};
         toolFilterBtns.clear();
-        for (int i = 0; i < filterNames.length; i++) {
+        for (int i = 0; i < filterEn.length; i++) {
             final int fi = i;
-            Button fb = new Button(this);
-            fb.setText(filterNames[i]); fb.setAllCaps(false); fb.setSingleLine(true); fb.setTextSize(12); fb.setTypeface(null, Typeface.BOLD);
+            Button fb = bindTr(new Button(this), filterEn[i], filterHi[i]);
+            fb.setAllCaps(false); fb.setSingleLine(true); fb.setTextSize(12); fb.setTypeface(null, Typeface.BOLD);
             fb.setPadding(dp(14), 0, dp(14), 0); fb.setMinHeight(0); fb.setMinimumHeight(0); fb.setMinWidth(0); fb.setMinimumWidth(0); fb.setStateListAnimator(null);
             LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
             flp.setMargins(0, 0, dp(7), 0); fb.setLayoutParams(flp);
@@ -1432,45 +1441,45 @@ public class MainActivity extends AppCompatActivity {
 
         toolRows.clear();
         addCategorizedToolRow(toolsGridBox, 2,
-                makeToolCard("AI Smart Scan", "Auto-crop & finger erase", 3, "#DCFCE7", "#15803D", v -> launchAiSmartScan(false)),
-                makeToolCard("1-Tap Xerox", "Instant B&W photocopy", 7, "#FEF3C7", "#B45309", v -> launchAiSmartScan(true)));
+                makeToolCard("Printer Glass Scan", "प्रिंटर ग्लास स्कैन", "HP 589 Pro Flatbed Studio", "HP 589 प्रो स्कैनर स्टूडियो", 2, "#CFFAFE", "#0E7490", v -> openPrinterScannerDialog()),
+                makeToolCard("AI Smart Scan", "AI स्मार्ट स्कैन", "Auto-crop & finger erase", "ऑटो-क्रॉप व साफ़ स्कैन", 3, "#DCFCE7", "#15803D", v -> launchAiSmartScan(false)));
+        addCategorizedToolRow(toolsGridBox, 2,
+                makeToolCard("1-Tap Xerox", "1-टैप ज़ेरॉक्स", "Instant B&W photocopy", "तुरंत साफ़ फ़ोटोकॉपी", 7, "#FEF3C7", "#B45309", v -> launchAiSmartScan(true)),
+                makeToolCard("Photo Studio", "फ़ोटो स्टूडियो", "Light, Tone, Crop, Sign", "लाइट, टोन, क्रॉप व साइन", 9, "#F3E8FF", "#7E22CE", v -> openStudioBottomSheet()));
         addCategorizedToolRow(toolsGridBox, 3,
-                makeToolCard("ID Card Auto", "Front + Back on 1 sheet", 4, "#FEF3C7", "#B45309", v -> idDialog()),
-                makeToolCard("Passport Sheet", "1 to 30 photos on A4/4x6", 5, "#FCE7F3", "#BE185D", v -> {
+                makeToolCard("ID Card Auto", "ID कार्ड ऑटो", "Front + Back on 1 sheet", "आगे + पीछे 1 पेज पर", 4, "#FEF3C7", "#B45309", v -> idDialog()),
+                makeToolCard("Passport Sheet", "पासपोर्ट शीट", "1 to 30 photos on A4/4x6", "A4/4x6 पर 1 से 30 फ़ोटो", 5, "#FCE7F3", "#BE185D", v -> {
                     if (rawBmp != null && pdfRen == null) openPassportCustomDialog(rawBmp); else startPassportSheet();
                 }));
         addCategorizedToolRow(toolsGridBox, 3,
-                makeToolCard("Exam Photo+Sign", "Govt form 50KB & 20KB", 8, "#DCFCE7", "#15803D", v -> openExamFormWizard()),
-                makeToolCard("Photo KB Shrink", "Under 50 / 100 / 200 KB", 8, "#E0F2FE", "#0369A1", v -> openPhotoKbCompressDialog()));
+                makeToolCard("Exam Photo+Sign", "परीक्षा फ़ोटो+साइन", "Govt form 50KB & 20KB", "फॉर्म के लिए 50KB व 20KB", 8, "#DCFCE7", "#15803D", v -> openExamFormWizard()),
+                makeToolCard("Photo KB Shrink", "फ़ोटो KB कम करें", "Under 50 / 100 / 200 KB", "50 / 100 / 200 KB में सेव", 8, "#E0F2FE", "#0369A1", v -> openPhotoKbCompressDialog()));
         addCategorizedToolRow(toolsGridBox, 2,
-                makeToolCard("AI BG Cutout", "ML Kit person cutout", 9, "#EDE9FE", "#6D28D9", v -> {
-                    if (rawBmp == null) { showCoolToast("Select a photo first!"); pickTarget = 0; picker.launch(new String[]{"image/*"}); }
+                makeToolCard("AI BG Cutout", "AI बैकग्राउंड बदलें", "ML Kit person cutout", "स्टूडियो बैकग्राउंड कटआउट", 9, "#EDE9FE", "#6D28D9", v -> {
+                    if (rawBmp == null) { showCoolToast(tr("Select a photo first!", "पहले कोई फ़ोटो चुनें!")); pickTarget = 0; picker.launch(new String[]{"image/*"}); }
                     else openAiBackgroundCutoutDialog();
                 }),
-                makeToolCard("AI OCR Scanner", "Read Hindi & English text", 1, "#FFEDD5", "#C2410C", v -> openAiOcrDialog()));
-        addCategorizedToolRow(toolsGridBox, 2,
-                makeToolCard("Photo Studio", "Light, Tone, Crop, Sign", 9, "#F3E8FF", "#7E22CE", v -> openStudioBottomSheet()),
-                makeToolCard("Printer Glass Scan", "HP 589 direct eSCL scan", 2, "#CFFAFE", "#0E7490", v -> openPrinterScannerDialog()));
+                makeToolCard("AI OCR Scanner", "AI टेक्स्ट स्कैनर", "Read Hindi & English text", "हिंदी व इंग्लिश टेक्स्ट पढ़ें", 1, "#FFEDD5", "#C2410C", v -> openAiOcrDialog()));
         addCategorizedToolRow(toolsGridBox, 1,
-                makeToolCard("Unlock PDF", "Open & remove password", 1, "#FEE2E2", "#B91C1C", v -> { unlockedPdfPickMode = 1; picker.launch(new String[]{"application/pdf"}); }),
-                makeToolCard("Photos to PDF", "Combine images into PDF", 5, "#DBEAFE", "#1D4ED8", v -> { multiPickMode = 1; multiPicker.launch(new String[]{"image/*"}); }));
+                makeToolCard("Unlock PDF", "PDF अनलॉक करें", "Open & remove password", "पासवर्ड हटाकर खोलें", 1, "#FEE2E2", "#B91C1C", v -> { unlockedPdfPickMode = 1; picker.launch(new String[]{"application/pdf"}); }),
+                makeToolCard("Photos to PDF", "फ़ोटो से PDF", "Combine images into PDF", "कई फ़ोटो से 1 PDF बनाएँ", 5, "#DBEAFE", "#1D4ED8", v -> { multiPickMode = 1; multiPicker.launch(new String[]{"image/*"}); }));
         addCategorizedToolRow(toolsGridBox, 1,
-                makeToolCard("Merge PDFs", "Join 2 or more PDFs", 1, "#E0E7FF", "#4338CA", v -> { multiPickMode = 2; multiPicker.launch(new String[]{"application/pdf"}); }),
-                makeToolCard("Compress PDF", "Shrink for form upload", 8, "#CCFBF1", "#0F766E", v -> openCompressPdfDialog()));
+                makeToolCard("Merge PDFs", "PDF जोड़ें", "Join 2 or more PDFs", "2 या ज़्यादा PDF मिलाएँ", 1, "#E0E7FF", "#4338CA", v -> { multiPickMode = 2; multiPicker.launch(new String[]{"application/pdf"}); }),
+                makeToolCard("Compress PDF", "PDF साइज़ कम करें", "Shrink for form upload", "ऑनलाइन अपलोड के लिए छोटा करें", 8, "#CCFBF1", "#0F766E", v -> openCompressPdfDialog()));
         addCategorizedToolRow(toolsGridBox, 1,
-                makeToolCard("PDF to JPG", "Export pages to Gallery", 3, "#FEF9C3", "#A16207", v -> exportPdfPagesAsJpgs()),
-                makeToolCard("Page Manager", "Cut, Copy, Delete, Reorder", 9, "#F3E8FF", "#7E22CE", v -> {
-                    if (pdfRen == null) showCoolToast("Open a PDF first to manage pages!"); else openAllPagesListDialog();
+                makeToolCard("PDF to JPG", "PDF से JPG", "Export pages to Gallery", "सभी पेज गैलरी में सेव करें", 3, "#FEF9C3", "#A16207", v -> exportPdfPagesAsJpgs()),
+                makeToolCard("Page Manager", "पेज मैनेजर", "Cut, Copy, Delete, Reorder", "कट, कॉपी, डिलीट व क्रम बदलें", 9, "#F3E8FF", "#7E22CE", v -> {
+                    if (pdfRen == null) showCoolToast(tr("Open a PDF first to manage pages!", "पेज मैनेज करने के लिए पहले PDF खोलें!")); else openAllPagesListDialog();
                 }));
         addCategorizedToolRow(toolsGridBox, 4,
-                makeToolCard("Paper Templates", "Ruled, Graph, Border A4", 1, "#EDE9FE", "#5B21B6", v -> openTemplatesDialog()),
-                makeToolCard("UPI QR Poster", "300 DPI Scan & Pay sheet", 5, "#DCFCE7", "#166534", v -> openUpiQrDialog()));
+                makeToolCard("Paper Templates", "पेपर टेम्पलेट्स", "Ruled, Graph, Border A4", "रूल्ड, ग्राफ़ व बॉर्डर पेज", 1, "#EDE9FE", "#5B21B6", v -> openTemplatesDialog()),
+                makeToolCard("UPI QR Poster", "UPI QR पोस्टर", "300 DPI Scan & Pay sheet", "दुकान के लिए पेमेंट QR", 5, "#DCFCE7", "#166534", v -> openUpiQrDialog()));
         addCategorizedToolRow(toolsGridBox, 4,
-                makeToolCard("Wi-Fi QR Card", "Guests scan to join Wi-Fi", 5, "#DBEAFE", "#1E40AF", v -> openWifiQrDialog()),
-                makeToolCard("Custom Link QR", "Website or text QR poster", 5, "#F3E8FF", "#6D28D9", v -> openCustomQrDialog()));
+                makeToolCard("Wi-Fi QR Card", "Wi-Fi QR कार्ड", "Guests scan to join Wi-Fi", "स्कैन करते ही Wi-Fi जुड़े", 5, "#DBEAFE", "#1E40AF", v -> openWifiQrDialog()),
+                makeToolCard("Custom Link QR", "कस्टम लिंक QR", "Website or text QR poster", "वेबसाइट या टेक्स्ट QR बनाएँ", 5, "#F3E8FF", "#6D28D9", v -> openCustomQrDialog()));
         addCategorizedToolRow(toolsGridBox, 4,
-                makeToolCard("Web & Admit Card", "Browse & capture to print", 2, "#E0F2FE", "#0369A1", v -> openInAppWebBrowserPrint("https://www.google.com")),
-                makeToolCard("Download URL", "Print direct PDF/JPG link", 8, "#ECFEFF", "#0E7490", v -> openDirectUrlDownloadDialog()));
+                makeToolCard("Web & Admit Card", "वेब व एडमिट कार्ड", "Browse & capture to print", "ब्राउज़र से सीधा प्रिंट करें", 2, "#E0F2FE", "#0369A1", v -> openInAppWebBrowserPrint("https://www.google.com")),
+                makeToolCard("Download URL", "लिंक से डाउनलोड", "Print direct PDF/JPG link", "डायरेक्ट लिंक प्रिंट करें", 8, "#ECFEFF", "#0E7490", v -> openDirectUrlDownloadDialog()));
 
         applyToolFilter(0);
 
@@ -1486,7 +1495,7 @@ public class MainActivity extends AppCompatActivity {
         tabContainer.addView(printerSv);
 
         LinearLayout connCard = card();
-        connCard.addView(secTitle(tr("HP Smart Tank 589 Connection", "प्रिंटर कनेक्शन")));
+        connCard.addView(bindTr(secTitle("HP Smart Tank 589 Connection"), "HP Smart Tank 589 Connection", "HP Smart Tank 589 कनेक्शन"));
         printerLiveStatusTxt = new TextView(this);
         printerLiveStatusTxt.setText(printerName + " (" + printerIp + ") • Checking...");
         printerLiveStatusTxt.setTextSize(12); printerLiveStatusTxt.setTypeface(null, Typeface.BOLD);
@@ -1519,10 +1528,10 @@ public class MainActivity extends AppCompatActivity {
 
         LinearLayout inkCard = card();
         LinearLayout inkHdr = new LinearLayout(this); inkHdr.setGravity(Gravity.CENTER_VERTICAL);
-        TextView inkH = secTitle("Live Ink Tanks (K • C • M • Y)");
+        TextView inkH = bindTr(secTitle("Live Ink Tanks (K • C • M • Y)"), "Live Ink Tanks (K • C • M • Y)", "लाइव इंक टैंक (K • C • M • Y)");
         inkH.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         inkHdr.addView(inkH);
-        inkHdr.addView(makeSmallChip("Refresh", "#E0F2FE", "#0369A1", v -> refreshPrinterTabLive()));
+        inkHdr.addView(bindTr(makeSmallChip("Refresh", "#E0F2FE", "#0369A1", v -> refreshPrinterTabLive()), "Refresh", "रिफ्रेश"));
         inkCard.addView(inkHdr);
 
         printerInkBox = new LinearLayout(this);
@@ -1546,10 +1555,10 @@ public class MainActivity extends AppCompatActivity {
 
         LinearLayout histCard = card();
         LinearLayout histHdr = new LinearLayout(this); histHdr.setGravity(Gravity.CENTER_VERTICAL);
-        TextView histTitle = secTitle("Presets & Reprint History");
+        TextView histTitle = bindTr(secTitle("Presets & Reprint History"), "Presets & Reprint History", "प्रीसेट व प्रिंट हिस्ट्री");
         histTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         histHdr.addView(histTitle);
-        histHdr.addView(makeSmallChip("+ Save Preset", "#DBEAFE", "#1D4ED8", v -> openPresetsAndHistoryDialog()));
+        histHdr.addView(bindTr(makeSmallChip("+ Save Preset", "#DBEAFE", "#1D4ED8", v -> openPresetsAndHistoryDialog()), "+ Save Preset", "+ प्रीसेट सेव"));
         histCard.addView(histHdr);
 
         printerPresetBox = new LinearLayout(this); printerPresetBox.setOrientation(LinearLayout.VERTICAL);
@@ -1574,8 +1583,7 @@ public class MainActivity extends AppCompatActivity {
         estBadgeTxt.setText("1 Copy • 1 Pg");
         estBadgeTxt.setVisibility(View.GONE);
 
-        Button settingsSheetBtn = new Button(this);
-        settingsSheetBtn.setText(tr("Settings", "सेटिंग्स"));
+        Button settingsSheetBtn = bindTr(new Button(this), "Settings", "सेटिंग्स");
         settingsSheetBtn.setAllCaps(false); settingsSheetBtn.setSingleLine(true); settingsSheetBtn.setTextSize(13); settingsSheetBtn.setTypeface(null, Typeface.BOLD);
         settingsSheetBtn.setTextColor(Color.parseColor("#1D4ED8"));
         settingsSheetBtn.setBackground(makeRippleBg(Color.parseColor("#DBEAFE"), 0, 0, 14, Color.parseColor("#221D4ED8")));
@@ -1627,6 +1635,8 @@ public class MainActivity extends AppCompatActivity {
 
             TextView lblTv = new TextView(this);
             lblTv.setText(navTitles[i]);
+            lblTv.setGravity(Gravity.CENTER);
+            lblTv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             lblTv.setTextSize(11); lblTv.setTypeface(null, Typeface.BOLD);
             lblTv.setPadding(0, dp(2), 0, 0);
             item.addView(lblTv);
@@ -1672,6 +1682,7 @@ public class MainActivity extends AppCompatActivity {
         printSettingsContainer.setPadding(dp(18), dp(6), dp(18), dp(16));
 
         LinearLayout preBar = new LinearLayout(this);
+        preBar.setTag("keep_tint");
         preBar.setBackground(bg(Color.parseColor("#F1F5F9"), Color.parseColor("#CBD5E1"), dp(1), 14));
         preBar.setPadding(dp(3), dp(3), dp(3), dp(3));
         String[] preNames = {"Document", "Photo", "ID Card"};
@@ -1689,6 +1700,7 @@ public class MainActivity extends AppCompatActivity {
 
         printSettingsContainer.addView(lbl(tr("Color Mode:", "रंग मोड:")));
         LinearLayout cBar = new LinearLayout(this);
+        cBar.setTag("keep_tint");
         cBar.setBackground(bg(Color.parseColor("#F1F5F9"), Color.parseColor("#CBD5E1"), dp(1), 14));
         cBar.setPadding(dp(3), dp(3), dp(3), dp(3));
         String[] cNames = {"Full Color", "B&W", "Sharp B&W"};
@@ -2030,32 +2042,60 @@ public class MainActivity extends AppCompatActivity {
         quickSummaryStrip.addView(makeMagicPill("All Settings ▾", "#FEF3C7", "#92400E", v -> openPrintSetupBottomSheet()));
     }
 
-    private LinearLayout makeHeroActionTile(String title, String sub, int iconId, String bgHex, String fgHex, View.OnClickListener l) {
+    private LinearLayout makeHeroActionTile(String titleEn, String titleHi, String subEn, String subHi, int iconId,
+                                            String lightBgHex, String lightFgHex, String darkBgHex, String darkFgHex, View.OnClickListener l) {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(makeRippleBg(Color.parseColor(bgHex), 0, 0, 16, Color.parseColor("#22000000")));
+        c.setTag("keep_tint");
         c.setPadding(dp(13), dp(12), dp(13), dp(12));
         c.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         ImageView iv = new ImageView(this);
-        iv.setImageDrawable(makeVectorIcon(iconId, Color.parseColor(fgHex)));
         iv.setLayoutParams(new LinearLayout.LayoutParams(dp(22), dp(22)));
         c.addView(iv);
 
-        TextView t = new TextView(this); t.setText(title); t.setSingleLine(true); t.setTextSize(13); t.setTypeface(null, Typeface.BOLD);
-        t.setTextColor(Color.parseColor(fgHex)); t.setPadding(0, dp(7), 0, dp(1));
+        TextView t = bindTr(new TextView(this), titleEn, titleHi);
+        t.setSingleLine(true); t.setTextSize(13); t.setTypeface(null, Typeface.BOLD);
+        t.setPadding(0, dp(7), 0, dp(1));
         c.addView(t);
 
-        TextView s = new TextView(this); s.setText(sub); s.setSingleLine(true); s.setTextSize(11);
-        s.setTextColor(Color.parseColor("#475569"));
+        TextView s = bindTr(new TextView(this), subEn, subHi);
+        s.setSingleLine(true); s.setTextSize(11);
         c.addView(s);
+
+        Runnable applyTileTheme = () -> {
+            int bgCol = Color.parseColor(darkUi ? darkBgHex : lightBgHex);
+            int fgCol = Color.parseColor(darkUi ? darkFgHex : lightFgHex);
+            int strokeCol = darkUi ? Color.argb(90, Color.red(fgCol), Color.green(fgCol), Color.blue(fgCol)) : 0;
+            c.setBackground(makeRippleBg(bgCol, strokeCol, darkUi ? dp(1) : 0, 16, Color.parseColor("#22000000")));
+            iv.setImageDrawable(makeVectorIcon(iconId, fgCol));
+            t.setTextColor(fgCol);
+            s.setTextColor(darkUi ? Color.parseColor("#CBD5E1") : Color.parseColor("#475569"));
+        };
+        applyTileTheme.run();
+        themeUpdaters.add(applyTileTheme);
 
         bounce(c); c.setOnClickListener(l);
         return c;
     }
 
-    private Button makeShortcutPill(String label, String bgHex, String fgHex, View.OnClickListener l) {
-        return makeMagicPill(label, bgHex, fgHex, l);
+    private Button makeThemedShortcutPill(String en, String hi, String lightBg, String lightFg, String darkBg, String darkFg, View.OnClickListener l) {
+        Button b = bindTr(new Button(this), en, hi);
+        b.setAllCaps(false); b.setSingleLine(true); b.setTextSize(12); b.setTypeface(null, Typeface.BOLD);
+        b.setPadding(dp(14), 0, dp(14), 0); b.setMinHeight(0); b.setMinimumHeight(0); b.setMinWidth(0); b.setMinimumWidth(0); b.setStateListAnimator(null);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+        lp.setMargins(0, 0, dp(7), 0); b.setLayoutParams(lp);
+        Runnable applyPillTheme = () -> {
+            int bgCol = Color.parseColor(darkUi ? darkBg : lightBg);
+            int fgCol = Color.parseColor(darkUi ? darkFg : lightFg);
+            int stCol = darkUi ? Color.argb(80, Color.red(fgCol), Color.green(fgCol), Color.blue(fgCol)) : 0;
+            b.setBackground(makeRippleBg(bgCol, stCol, darkUi ? dp(1) : 0, 18, Color.parseColor("#22000000")));
+            b.setTextColor(fgCol);
+        };
+        applyPillTheme.run();
+        themeUpdaters.add(applyPillTheme);
+        bounce(b); b.setOnClickListener(l);
+        return b;
     }
 
     private void addCategorizedToolRow(LinearLayout parent, int category, View left, View right) {
@@ -2201,7 +2241,7 @@ public class MainActivity extends AppCompatActivity {
         return row;
     }
 
-    private LinearLayout makeToolCard(String title, String subtitle, int iconId, String badgeBgHex, String fgHex, View.OnClickListener l) {
+    private LinearLayout makeToolCard(String titleEn, String titleHi, String subEn, String subHi, int iconId, String badgeBgHex, String fgHex, View.OnClickListener l) {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         c.setBackground(makeRippleBg(darkUi ? Color.parseColor("#131C2E") : Color.WHITE,
@@ -2213,6 +2253,7 @@ public class MainActivity extends AppCompatActivity {
 
         LinearLayout iconBadge = new LinearLayout(this);
         iconBadge.setGravity(Gravity.CENTER);
+        iconBadge.setTag("keep_tint");
         iconBadge.setBackground(bg(Color.parseColor(badgeBgHex), 0, 0, 12));
         iconBadge.setLayoutParams(new LinearLayout.LayoutParams(dp(38), dp(38)));
         ImageView iv = new ImageView(this);
@@ -2221,16 +2262,17 @@ public class MainActivity extends AppCompatActivity {
         iconBadge.addView(iv);
         c.addView(iconBadge);
 
-        TextView t = new TextView(this);
-        t.setText(title); t.setSingleLine(true); t.setEllipsize(TextUtils.TruncateAt.END);
+        TextView t = bindTr(new TextView(this), titleEn, titleHi);
+        t.setSingleLine(true); t.setEllipsize(TextUtils.TruncateAt.END);
         t.setTextSize(13); t.setTypeface(null, Typeface.BOLD);
         t.setTextColor(darkUi ? Color.parseColor("#F8FAFC") : Color.parseColor("#0F172A"));
         t.setPadding(0, dp(9), 0, dp(2));
         c.addView(t);
 
-        TextView sub = new TextView(this);
-        sub.setText(subtitle); sub.setSingleLine(true); sub.setEllipsize(TextUtils.TruncateAt.END);
+        TextView sub = bindTr(new TextView(this), subEn, subHi);
+        sub.setSingleLine(true); sub.setEllipsize(TextUtils.TruncateAt.END);
         sub.setTextSize(11);
+        sub.setTag("sub_text");
         sub.setTextColor(darkUi ? Color.parseColor("#94A3B8") : Color.parseColor("#64748B"));
         c.addView(sub);
 
@@ -2852,15 +2894,20 @@ public class MainActivity extends AppCompatActivity {
                     darkUi ? Color.parseColor("#1F2D47") : Color.parseColor("#E5EAF3"), dp(1), 18, Color.parseColor("#142563EB")));
             tintCardTexts(card, darkUi);
         }
+        for (Runnable r : themeUpdaters) r.run();
         for (TextView sh : sectionHeadings) sh.setTextColor(darkUi ? Color.parseColor("#38BDF8") : Color.parseColor("#1D4ED8"));
         applyToolFilter(currentToolFilter);
+        refreshRecentBar();
         refreshBottomNavUi(false);
+        if (currentTab == 2) refreshPrinterTabLive();
         if (rawBmp == null && pdfRen == null) showEmptyHintPreview(); else applyEditsToPreview();
     }
 
     private void tintCardTexts(ViewGroup vg, boolean isDark) {
+        if ("keep_tint".equals(vg.getTag())) return;
         for (int i = 0; i < vg.getChildCount(); i++) {
             View ch = vg.getChildAt(i);
+            if ("keep_tint".equals(ch.getTag())) continue;
             if (ch instanceof ViewGroup && !(ch instanceof Spinner)) {
                 tintCardTexts((ViewGroup) ch, isDark);
             } else if (ch instanceof CheckBox) {
@@ -2869,8 +2916,10 @@ public class MainActivity extends AppCompatActivity {
                 TextView tv = (TextView) ch;
                 if (tv == advToggleTxt || tv == editToggleTxt || tv == smartAutoTitle) {
                     tv.setTextColor(isDark ? Color.parseColor("#38BDF8") : Color.parseColor("#2563EB"));
+                } else if ("sub_text".equals(tv.getTag())) {
+                    tv.setTextColor(isDark ? Color.parseColor("#94A3B8") : Color.parseColor("#64748B"));
                 } else {
-                    tv.setTextColor(isDark ? Color.parseColor("#E2E8F0") : Color.parseColor("#0F172A"));
+                    tv.setTextColor(isDark ? Color.parseColor("#F1F5F9") : Color.parseColor("#0F172A"));
                 }
             }
         }
@@ -2889,6 +2938,10 @@ public class MainActivity extends AppCompatActivity {
         if (themeBtn != null) themeBtn.setText(darkUi ? tr("Light", "लाइट") : tr("Dark", "डार्क"));
         String[] navTitles = {tr("Home", "होम"), tr("Tools", "टूल्स"), tr("Printer", "प्रिंटर")};
         for (int i = 0; i < 3; i++) if (navLabels[i] != null) navLabels[i].setText(navTitles[i]);
+        for (Runnable r : langUpdaters) r.run();
+        refreshRecentBar();
+        refreshQuickSummaryChips();
+        if (currentDocKind > 0) updateSmartAutoBar(currentDocKind);
         if (rawBmp == null && pdfRen == null) {
             if (pageTxt != null) pageTxt.setText(tr("Tap below to open a file or scan", "फ़ाइल चुनने या स्कैन करने के लिए टैप करें"));
             showEmptyHintPreview();
@@ -3068,7 +3121,9 @@ public class MainActivity extends AppCompatActivity {
         for (String uStr : saved.split("\\|")) {
             if (uStr.isEmpty()) continue;
             final Uri u = Uri.parse(uStr);
-            Button rb = cleanBtn("Recent #" + idx++, "#F1F5F9", "#334155", v -> { pickTarget = 0; loadUri(u); });
+            Button rb = cleanBtn(tr("Recent #", "फ़ाइल #") + idx++,
+                    darkUi ? "#1E293B" : "#F1F5F9", darkUi ? "#E2E8F0" : "#334155",
+                    v -> { pickTarget = 0; loadUri(u); });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(32), 1f);
             lp.setMargins(0, 0, dp(6), 0); rb.setLayoutParams(lp);
             recentRowBox.addView(rb);
@@ -3824,42 +3879,412 @@ public class MainActivity extends AppCompatActivity {
         finally { doc.close(); }
     }
 
-    // Printer Scanner (eSCL over HTTPS 443 + HTTP 8080/80 + Wi-Fi Direct binding + WebScan SSL Fix)
+    // =========================================================================
+    // V4.1 PRO PRINTER SCANNER STUDIO (HP SMART TANK 589 FLATBED / eSCL / AirScan)
+    // Research upgrades: Live Capabilities probe, Platen Scan Regions (A4/ID/4x6/Letter),
+    // Fast 100-DPI Preview, Auto-Crop & Magic Clean, Multi-Page Flatbed Batch,
+    // 2-Step Glass ID Card Wizard, Direct Photocopy, Host:localhost quirk & DELETE job cleanup!
+    // =========================================================================
     private void openPrinterScannerDialog() {
-        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(18), dp(14), dp(18), dp(10));
-        TextView hint = new TextView(this); hint.setText("HP Smart Tank 589 glass par document rakhein aur Scan Now dabayein:");
-        hint.setTextColor(Color.parseColor("#0F172A")); hint.setTextSize(13); box.addView(hint);
+        cancelScanRequested = false;
+        BottomSheetDialog sheet = new BottomSheetDialog(this, com.google.android.material.R.style.Theme_Design_Light_BottomSheetDialog);
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable sheetBg = new GradientDrawable();
+        sheetBg.setColor(darkUi ? Color.parseColor("#131C2E") : Color.WHITE);
+        float rt = dp(26);
+        sheetBg.setCornerRadii(new float[]{rt, rt, rt, rt, 0, 0, 0, 0});
+        wrap.setBackground(sheetBg);
 
-        EditText ipEd = new EditText(this); ipEd.setText(printerIp); ipEd.setTextColor(Color.parseColor("#0F172A"));
-        box.addView(ipEd);
+        View handle = new View(this);
+        handle.setBackground(bg(Color.parseColor("#CBD5E1"), 0, 0, 4));
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(dp(42), dp(5));
+        hLp.gravity = Gravity.CENTER_HORIZONTAL; hLp.setMargins(0, dp(10), 0, dp(4));
+        handle.setLayoutParams(hLp);
+        wrap.addView(handle);
 
-        Spinner scanColorSp = spin(new String[]{"Color Scan (RGB)", "Black & White Scan"});
-        box.addView(scanColorSp);
+        // Header
+        LinearLayout hdr = new LinearLayout(this); hdr.setGravity(Gravity.CENTER_VERTICAL); hdr.setPadding(dp(18), dp(4), dp(14), dp(8));
+        TextView title = new TextView(this);
+        title.setText(tr("HP 589 Flatbed Scanner Studio", "HP 589 प्रिंटर स्कैनर स्टूडियो"));
+        title.setTextSize(16); title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(darkUi ? Color.WHITE : Color.parseColor("#0F172A"));
+        title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        hdr.addView(title);
+        hdr.addView(makeSmallChip("WebScan", "#FEF3C7", "#92400E", v -> {
+            sheet.dismiss();
+            openWebDialog("https://" + printerIp + "/#hId-pgWebScan");
+        }));
+        hdr.addView(makeSmallChip("✕", "#FEE2E2", "#991B1B", v -> {
+            cancelScanRequested = true;
+            if (activeScanJobUrl != null) { final String u = activeScanJobUrl; ioEx.execute(() -> deleteEsclJob(u)); }
+            sheet.dismiss();
+        }));
+        wrap.addView(hdr);
 
-        Spinner scanDpiSp = spin(new String[]{"300 DPI (Clear Document)", "150 DPI (Fast Scan)"});
-        box.addView(scanDpiSp);
+        ScrollView sv = new ScrollView(this);
+        sv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(520)));
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(4), dp(16), dp(16));
+        sv.addView(box);
+        wrap.addView(sv);
 
-        TextView st = new TextView(this); st.setText("Ready — Wi-Fi bound to " + printerIp);
-        st.setTextColor(Color.parseColor("#0E7490")); st.setPadding(0, dp(8), 0, dp(4));
+        // Live Scanner Status Banner + Auto Capabilities Probe
+        TextView liveBanner = new TextView(this);
+        liveBanner.setText(tr("Checking HP 589 glass scanner (" + printerIp + ")...", "प्रिंटर स्कैनर चेक हो रहा है (" + printerIp + ")..."));
+        liveBanner.setTextSize(12); liveBanner.setTypeface(null, Typeface.BOLD);
+        liveBanner.setTextColor(Color.parseColor("#0E7490"));
+        liveBanner.setBackground(bg(darkUi ? Color.parseColor("#083344") : Color.parseColor("#ECFEFF"),
+                darkUi ? Color.parseColor("#0E7490") : Color.parseColor("#A5F3FC"), dp(1), 12));
+        liveBanner.setPadding(dp(12), dp(8), dp(12), dp(8));
+        box.addView(liveBanner);
+
+        // IP row (editable + Probe button)
+        LinearLayout ipRow = new LinearLayout(this); ipRow.setGravity(Gravity.CENTER_VERTICAL); ipRow.setPadding(0, dp(8), 0, dp(4));
+        EditText ipEd = new EditText(this);
+        ipEd.setText(printerIp); ipEd.setSingleLine(true); ipEd.setTextSize(13);
+        ipEd.setTextColor(darkUi ? Color.WHITE : Color.parseColor("#0F172A"));
+        ipEd.setBackground(bg(darkUi ? Color.parseColor("#1E293B") : Color.parseColor("#F8FAFC"),
+                darkUi ? Color.parseColor("#334155") : Color.parseColor("#CBD5E1"), dp(1), 10));
+        ipEd.setPadding(dp(10), dp(7), dp(10), dp(7));
+        ipEd.setLayoutParams(new LinearLayout.LayoutParams(0, dp(38), 1f));
+        ipRow.addView(ipEd); gap(ipRow, 8);
+
+        Runnable probeScanner = () -> {
+            String tip = ipEd.getText().toString().trim();
+            if (!tip.isEmpty()) printerIp = tip;
+            liveBanner.setText(tr("Probing eSCL capabilities on " + printerIp + "...", printerIp + " पर स्कैनर जाँच हो रही है..."));
+            ioEx.execute(() -> {
+                String[] info = probeEsclCapabilities(printerIp);
+                uiHandler.post(() -> {
+                    liveBanner.setText(info[0]);
+                    boolean ok = "1".equals(info[1]);
+                    liveBanner.setTextColor(ok ? (darkUi ? Color.parseColor("#6EE7B7") : Color.parseColor("#15803D"))
+                            : (darkUi ? Color.parseColor("#FCA5A5") : Color.parseColor("#B91C1C")));
+                    liveBanner.setBackground(bg(ok ? (darkUi ? Color.parseColor("#064E3B") : Color.parseColor("#DCFCE7"))
+                            : (darkUi ? Color.parseColor("#450A0A") : Color.parseColor("#FEE2E2")), 0, 0, 12));
+                });
+            });
+        };
+        Button checkBtn = cleanBtn(tr("Check", "जाँचें"), "#DBEAFE", "#1D4ED8", v -> probeScanner.run());
+        checkBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(76), dp(38)));
+        ipRow.addView(checkBtn);
+        box.addView(ipRow);
+        probeScanner.run();
+
+        // Inline Live Preview Box (shows glass scan preview right inside the Studio!)
+        ImageView scanPreview = new ImageView(this);
+        scanPreview.setVisibility(View.GONE);
+        scanPreview.setMinimumHeight(dp(160)); scanPreview.setMaxHeight(dp(230)); scanPreview.setAdjustViewBounds(true);
+        scanPreview.setBackground(bg(darkUi ? Color.parseColor("#0B1220") : Color.parseColor("#F1F5F9"),
+                Color.parseColor("#CBD5E1"), dp(1), 14));
+        LinearLayout.LayoutParams pvLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pvLp.setMargins(0, dp(8), 0, dp(6)); scanPreview.setLayoutParams(pvLp);
+        scanPreview.setPadding(dp(6), dp(6), dp(6), dp(6));
+        box.addView(scanPreview);
+
+        // Scan Area Presets (Smart Platen Regions!)
+        TextView areaLbl = lbl(tr("1. Scan Area (Glass Region):", "1. स्कैन एरिया (ग्लास का हिस्सा):"));
+        areaLbl.setTextColor(darkUi ? Color.parseColor("#CBD5E1") : Color.parseColor("#475569"));
+        box.addView(areaLbl);
+        Spinner areaSp = spin(new String[]{
+                tr("Full A4 Glass (210 × 297 mm)", "पूरा A4 ग्लास (210 × 297 mm)"),
+                tr("ID Card / Top-Left Half (2× Faster!)", "ID कार्ड / ऊपर-बायाँ हिस्सा (2× तेज़!)"),
+                tr("4 × 6 inch Photo (Top-Left Corner)", "4 × 6 इंच फ़ोटो (ऊपर-बायाँ कोना)"),
+                tr("Letter Size (8.5 × 11 in)", "लेटर साइज़ (8.5 × 11 इंच)")
+        });
+        box.addView(areaSp);
+
+        // Color Mode Selector Chips
+        TextView colLbl = lbl(tr("2. Color Mode:", "2. रंग मोड:"));
+        colLbl.setTextColor(darkUi ? Color.parseColor("#CBD5E1") : Color.parseColor("#475569"));
+        box.addView(colLbl);
+        final int[] scanColorMode = {0}; // 0=Color RGB24, 1=Grayscale8, 2=Sharp B&W Xerox
+        LinearLayout scColRow = new LinearLayout(this);
+        scColRow.setTag("keep_tint");
+        Button[] scColBtns = new Button[3];
+        String[] scColNames = {tr("Color", "रंगीन"), tr("Grayscale", "ग्रेस्केल"), tr("Sharp B&W", "शार्प B&W")};
+        Runnable refreshScCols = () -> {
+            for (int i = 0; i < 3; i++) {
+                boolean act = (i == scanColorMode[0]);
+                scColBtns[i].setBackground(bg(act ? Color.parseColor("#1D4ED8") : Color.parseColor("#F1F5F9"), 0, 0, 10));
+                scColBtns[i].setTextColor(act ? Color.WHITE : Color.parseColor("#334155"));
+            }
+        };
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            Button b = new Button(this);
+            b.setText(scColNames[i]); b.setAllCaps(false); b.setSingleLine(true); b.setTextSize(12); b.setTypeface(null, Typeface.BOLD);
+            b.setPadding(dp(4), 0, dp(4), 0); b.setMinHeight(0); b.setMinimumHeight(0); b.setStateListAnimator(null);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+            if (i < 2) lp.setMargins(0, 0, dp(6), 0);
+            b.setLayoutParams(lp);
+            bounce(b); b.setOnClickListener(v -> { scanColorMode[0] = idx; refreshScCols.run(); });
+            scColBtns[i] = b; scColRow.addView(b);
+        }
+        refreshScCols.run();
+        box.addView(scColRow);
+
+        // Resolution Selector Chips (150 / 200 / 300 / 600 DPI)
+        TextView dpiLbl = lbl(tr("3. Resolution (DPI):", "3. क्वालिटी (DPI):"));
+        dpiLbl.setTextColor(darkUi ? Color.parseColor("#CBD5E1") : Color.parseColor("#475569"));
+        box.addView(dpiLbl);
+        final int[] dpiVals = {150, 200, 300, 600};
+        final int[] scanDpiIdx = {2}; // Default 300 DPI
+        LinearLayout dpiRow = new LinearLayout(this);
+        dpiRow.setTag("keep_tint");
+        Button[] dpiBtns = new Button[4];
+        String[] dpiLabels = {"150 Fast", "200 Std", "300 HD", "600 Photo"};
+        Runnable refreshDpi = () -> {
+            for (int i = 0; i < 4; i++) {
+                boolean act = (i == scanDpiIdx[0]);
+                dpiBtns[i].setBackground(bg(act ? Color.parseColor("#0F766E") : Color.parseColor("#F1F5F9"), 0, 0, 10));
+                dpiBtns[i].setTextColor(act ? Color.WHITE : Color.parseColor("#334155"));
+            }
+        };
+        for (int i = 0; i < 4; i++) {
+            final int idx = i;
+            Button b = new Button(this);
+            b.setText(dpiLabels[i]); b.setAllCaps(false); b.setSingleLine(true); b.setTextSize(11); b.setTypeface(null, Typeface.BOLD);
+            b.setPadding(dp(2), 0, dp(2), 0); b.setMinHeight(0); b.setMinimumHeight(0); b.setStateListAnimator(null);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(34), 1f);
+            if (i < 3) lp.setMargins(0, 0, dp(5), 0);
+            b.setLayoutParams(lp);
+            bounce(b); b.setOnClickListener(v -> { scanDpiIdx[0] = idx; refreshDpi.run(); });
+            dpiBtns[i] = b; dpiRow.addView(b);
+        }
+        refreshDpi.run();
+        box.addView(dpiRow);
+
+        // Smart Post-Scan Toggles: Auto-Crop Edges + Magic White Clean
+        LinearLayout optRow = new LinearLayout(this); optRow.setPadding(0, dp(8), 0, dp(4));
+        CheckBox autoCropCb = new CheckBox(this);
+        autoCropCb.setText(tr("Auto-Crop Edges", "ऑटो-क्रॉप किनारे"));
+        autoCropCb.setChecked(false);
+        autoCropCb.setTextSize(12); autoCropCb.setTypeface(null, Typeface.BOLD);
+        autoCropCb.setTextColor(darkUi ? Color.parseColor("#E2E8F0") : Color.parseColor("#0F172A"));
+        autoCropCb.setButtonTintList(ColorStateList.valueOf(Color.parseColor("#0284C7")));
+        autoCropCb.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        optRow.addView(autoCropCb);
+
+        CheckBox autoCleanCb = new CheckBox(this);
+        autoCleanCb.setText(tr("Clean Shadow/BG", "शैडो/बैकग्राउंड साफ़"));
+        autoCleanCb.setChecked(false);
+        autoCleanCb.setTextSize(12); autoCleanCb.setTypeface(null, Typeface.BOLD);
+        autoCleanCb.setTextColor(darkUi ? Color.parseColor("#E2E8F0") : Color.parseColor("#0F172A"));
+        autoCleanCb.setButtonTintList(ColorStateList.valueOf(Color.parseColor("#16A34A")));
+        autoCleanCb.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        optRow.addView(autoCleanCb);
+        box.addView(optRow);
+
+        // Progress + Status
+        TextView st = new TextView(this);
+        st.setText(tr("Place document face-down on HP 589 glass, aligned to top-left corner.", "HP 589 के ग्लास पर कागज़ उल्टा (ऊपर-बाएँ कोने से मिलाकर) रखें।"));
+        st.setTextSize(12); st.setTextColor(darkUi ? Color.parseColor("#38BDF8") : Color.parseColor("#0F5A9C"));
+        st.setPadding(0, dp(4), 0, dp(4));
         box.addView(st);
 
-        ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal); pb.setMax(100);
+        ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        pb.setMax(100);
         box.addView(pb);
 
-        AlertDialog dlg = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
-                .setTitle("Scan from HP Smart Tank 589").setView(box)
-                .setPositiveButton("Scan Now", null)
-                .setNeutralButton("WebScan", (d, w) -> openWebDialog("https://" + ipEd.getText().toString().trim() + "/#hId-pgWebScan"))
-                .setNegativeButton("Close", null).create();
-        dlg.show();
+        // Primary Scan Actions Row: Fast Preview (100 DPI) + Scan Page (HD)
+        LinearLayout scanActRow = new LinearLayout(this); scanActRow.setPadding(0, dp(10), 0, 0);
+        Button fastPrevBtn = cleanBtn(tr("Fast Preview", "तेज़ प्रीव्यू"), "#E0F2FE", "#0369A1", null);
+        fastPrevBtn.setLayoutParams(new LinearLayout.LayoutParams(0, dp(44), 1f));
+        Button scanNowBtn = new Button(this);
+        scanNowBtn.setText(tr("SCAN PAGE", "पेज स्कैन करें"));
+        scanNowBtn.setAllCaps(false); scanNowBtn.setTextSize(14); scanNowBtn.setTypeface(null, Typeface.BOLD);
+        scanNowBtn.setTextColor(Color.WHITE);
+        scanNowBtn.setBackground(grad(Color.parseColor("#0F766E"), Color.parseColor("#0284C7"), 12));
+        scanNowBtn.setLayoutParams(new LinearLayout.LayoutParams(0, dp(44), 1.4f));
+        bounce(scanNowBtn);
+        scanActRow.addView(fastPrevBtn); gap(scanActRow, 8); scanActRow.addView(scanNowBtn);
+        box.addView(scanActRow);
 
-        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            printerIp = ipEd.getText().toString().trim();
-            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
-            boolean isColor = scanColorSp.getSelectedItemPosition() == 0;
-            int dpi = scanDpiSp.getSelectedItemPosition() == 0 ? 300 : 150;
-            runEsclScan(printerIp, isColor, dpi, st, pb, dlg);
+        // Special Flatbed Modes Row: Glass ID Card (Front+Back) + Direct Photocopy (Xerox) + Cancel
+        LinearLayout specialRow = new LinearLayout(this); specialRow.setPadding(0, dp(8), 0, 0);
+        Button idGlassBtn = cleanBtn(tr("ID Card (F+B)", "ID कार्ड (आगे+पीछे)"), "#FEF3C7", "#92400E", null);
+        Button xeroxGlassBtn = cleanBtn(tr("Direct Xerox", "सीधा ज़ेरॉक्स"), "#DCFCE7", "#166534", null);
+        Button cancelScanBtn = cleanBtn(tr("Cancel", "रुकें"), "#FEE2E2", "#991B1B", v -> {
+            cancelScanRequested = true;
+            st.setText(tr("Cancelling scan...", "स्कैन रद्द किया जा रहा है..."));
+            if (activeScanJobUrl != null) { final String u = activeScanJobUrl; ioEx.execute(() -> deleteEsclJob(u)); }
         });
+        cancelScanBtn.setVisibility(View.GONE);
+        specialRow.addView(idGlassBtn); gap(specialRow, 6); specialRow.addView(xeroxGlassBtn); gap(specialRow, 6); specialRow.addView(cancelScanBtn);
+        box.addView(specialRow);
+
+        // Multi-Page Flatbed Batch Post-Scan Bar (appears right after scanning!)
+        LinearLayout batchBar = new LinearLayout(this);
+        batchBar.setOrientation(LinearLayout.VERTICAL);
+        batchBar.setPadding(0, dp(10), 0, 0);
+        batchBar.setVisibility(scanBatchPages.isEmpty() ? View.GONE : View.VISIBLE);
+
+        TextView batchTitle = new TextView(this);
+        batchTitle.setText(tr("Scanned Batch (" + scanBatchPages.size() + " page) — Change paper on glass & tap Scan Page for next!",
+                "स्कैन बैच (" + scanBatchPages.size() + " पेज) — अगला पेज ग्लास पर रखकर फिर स्कैन दबाएँ!"));
+        batchTitle.setTextSize(11); batchTitle.setTypeface(null, Typeface.BOLD);
+        batchTitle.setTextColor(darkUi ? Color.parseColor("#6EE7B7") : Color.parseColor("#15803D"));
+        batchTitle.setPadding(0, 0, 0, dp(6));
+        batchBar.addView(batchTitle);
+
+        LinearLayout batchBtns = new LinearLayout(this);
+        batchBtns.addView(cleanBtn(tr("Open in App", "ऐप में खोलें"), "#DBEAFE", "#1D4ED8", v -> sheet.dismiss()));
+        gap(batchBtns, 6);
+        batchBtns.addView(cleanBtn(tr("Save All PDF", "सभी PDF सेव"), "#DCFCE7", "#166534", v -> { sheet.dismiss(); saveScanBatchAsPdf(); }));
+        gap(batchBtns, 6);
+        batchBtns.addView(cleanBtn(tr("Clear Batch", "साफ़ करें"), "#FEE2E2", "#991B1B", v -> {
+            scanBatchPages.clear();
+            if (batchScanBtn != null) batchScanBtn.setVisibility(View.GONE);
+            batchBar.setVisibility(View.GONE);
+            scanPreview.setVisibility(View.GONE);
+            showCoolToast(tr("Scan batch cleared", "स्कैन बैच साफ़ किया गया"));
+        }));
+        batchBar.addView(batchBtns);
+        box.addView(batchBar);
+
+        // Guided 2-Step Glass ID Card state
+        final int[] idGlassStep = {0}; // 0=normal, 1=scanning front, 2=scanning back
+        final Bitmap[] glassFrontRef = {null};
+
+        // Helper to trigger scan with specific mode
+        Runnable[] startScanRef = new Runnable[1];
+        final boolean[] previewModeFlag = {false};
+        final boolean[] xeroxModeFlag = {false};
+
+        startScanRef[0] = () -> {
+            cancelScanRequested = false;
+            printerIp = ipEd.getText().toString().trim();
+            scanNowBtn.setEnabled(false); fastPrevBtn.setEnabled(false); idGlassBtn.setEnabled(false); xeroxGlassBtn.setEnabled(false);
+            cancelScanBtn.setVisibility(View.VISIBLE);
+            boolean isPreview = previewModeFlag[0];
+            boolean isXerox = xeroxModeFlag[0];
+            int colorChoice = isXerox ? 2 : scanColorMode[0];
+            int dpi = isPreview ? 150 : dpiVals[scanDpiIdx[0]];
+            int regionPreset = (idGlassStep[0] > 0) ? 1 : areaSp.getSelectedItemPosition();
+            boolean doAutoCrop = autoCropCb.isChecked() || (idGlassStep[0] > 0);
+            boolean doAutoClean = autoCleanCb.isChecked() || isXerox;
+
+            runEsclScanPro(printerIp, colorChoice, dpi, regionPreset, isPreview, doAutoCrop, doAutoClean, st, pb, bmp -> {
+                scanNowBtn.setEnabled(true); fastPrevBtn.setEnabled(true); idGlassBtn.setEnabled(true); xeroxGlassBtn.setEnabled(true);
+                cancelScanBtn.setVisibility(View.GONE);
+                if (bmp == null) {
+                    idGlassStep[0] = 0;
+                    return;
+                }
+                scanPreview.setImageBitmap(scaleDownForPreview(bmp, 900));
+                scanPreview.setVisibility(View.VISIBLE);
+
+                if (isPreview) {
+                    st.setText(tr("Fast Preview ready! Adjust area/DPI and tap SCAN PAGE for HD.", "तेज़ प्रीव्यू तैयार! HD के लिए 'पेज स्कैन करें' दबाएँ।"));
+                    return;
+                }
+
+                if (idGlassStep[0] == 1) {
+                    glassFrontRef[0] = autoTrimWhitespace(bmp);
+                    idGlassStep[0] = 2;
+                    st.setText(tr("Front ID scanned! Now FLIP ID card on glass and tap 'ID Card (F+B)' again.", "फ्रंट ID स्कैन हो गया! अब ग्लास पर ID पलटकर रखें और फिर 'ID कार्ड (आगे+पीछे)' दबाएँ।"));
+                    idGlassBtn.setText(tr("Scan Back ID", "बैक ID स्कैन करें"));
+                    showCoolToast(tr("Flip ID card on glass for Back side!", "बैक साइड के लिए ID कार्ड पलटकर रखें!"));
+                    return;
+                } else if (idGlassStep[0] == 2) {
+                    idFront = glassFrontRef[0];
+                    idBack = autoTrimWhitespace(bmp);
+                    lastIdSourceBmp = idFront;
+                    idGlassStep[0] = 0;
+                    idGlassBtn.setText(tr("ID Card (F+B)", "ID कार्ड (आगे+पीछे)"));
+                    buildIdSheet();
+                    sheet.dismiss();
+                    showCoolToast(tr("2-in-1 Glass ID Card Sheet Ready!", "2-in-1 ग्लास ID कार्ड शीट तैयार!"));
+                    return;
+                }
+
+                closePdf(); totalPages = 1; rawBmp = bmp; previewBaseOf = null; resetEditsOnly();
+                if (colorChoice == 2) setColor(2);
+                else if (colorChoice == 1) setColor(1);
+                else setColor(0);
+                if (doAutoClean) { bgCleanMode = 1; shadowFixOn = true; refreshBgBtnsUi(); }
+                applyEditsToPreview();
+                addPageToScanBatch(bmp);
+                updateLoadedUiState("HP 589 Scan Ready (Batch: " + scanBatchPages.size() + " pg)");
+                batchTitle.setText(tr("Scanned Batch (" + scanBatchPages.size() + " pg) — Swap paper on glass & tap SCAN PAGE for next!",
+                        "स्कैन बैच (" + scanBatchPages.size() + " पेज) — अगला पेज रखकर फिर स्कैन दबाएँ!"));
+                batchBar.setVisibility(View.VISIBLE);
+                st.setText(tr("Page " + scanBatchPages.size() + " scanned cleanly at " + dpi + " DPI!", "पेज " + scanBatchPages.size() + " (" + dpi + " DPI) स्कैन हो गया!"));
+
+                if (isXerox) {
+                    sheet.dismiss();
+                    uiHandler.postDelayed(this::openInAppPrintSheet, 300);
+                }
+            });
+        };
+
+        fastPrevBtn.setOnClickListener(v -> { previewModeFlag[0] = true; xeroxModeFlag[0] = false; idGlassStep[0] = 0; startScanRef[0].run(); });
+        scanNowBtn.setOnClickListener(v -> { previewModeFlag[0] = false; xeroxModeFlag[0] = false; idGlassStep[0] = 0; startScanRef[0].run(); });
+        xeroxGlassBtn.setOnClickListener(v -> { previewModeFlag[0] = false; xeroxModeFlag[0] = true; idGlassStep[0] = 0; startScanRef[0].run(); });
+        idGlassBtn.setOnClickListener(v -> {
+            previewModeFlag[0] = false; xeroxModeFlag[0] = false;
+            if (idGlassStep[0] == 0) idGlassStep[0] = 1;
+            startScanRef[0].run();
+        });
+
+        sheet.setContentView(wrap);
+        sheet.setOnShowListener(d -> {
+            View bs = sheet.findViewById(com.google.android.material.R.id.design_bottom_sheet);
+            if (bs != null) {
+                bs.setBackgroundColor(Color.TRANSPARENT);
+                BottomSheetBehavior.from(bs).setState(BottomSheetBehavior.STATE_EXPANDED);
+            }
+        });
+        if (sheet.getWindow() != null) sheet.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        sheet.show();
+    }
+
+    private interface ScanBitmapCallback { void onResult(Bitmap bmp); }
+
+    private String[] probeEsclCapabilities(String ip) {
+        String[] bases = {"https://" + ip, "http://" + ip + ":8080", "http://" + ip};
+        for (String b : bases) {
+            String caps = fetchPrinterXml(b + "/eSCL/ScannerCapabilities");
+            if (caps != null && caps.contains("Scan")) {
+                String stXml = fetchPrinterXml(b + "/eSCL/ScannerStatus");
+                String state = "Idle";
+                if (stXml != null) {
+                    Matcher ms = Pattern.compile("<[^>]*State>([^<]+)</[^>]*State>").matcher(stXml);
+                    if (ms.find()) state = ms.group(1).trim();
+                }
+                String ver = "2.5";
+                Matcher mv = Pattern.compile("<[^>]*Version>([^<]+)</[^>]*Version>").matcher(caps);
+                if (mv.find()) ver = mv.group(1).trim();
+                boolean has600 = caps.contains(">600<");
+                String proto = b.startsWith("https") ? "HTTPS" : "HTTP";
+                return new String[]{
+                        tr("Scanner Ready (" + proto + " eSCL v" + ver + ") • State: " + state + (has600 ? " • Up to 600 DPI" : " • Up to 300 DPI"),
+                                "स्कैनर तैयार (" + proto + " eSCL v" + ver + ") • स्थिति: " + state),
+                        "1"
+                };
+            }
+        }
+        return new String[]{
+                tr("Scanner not responding on " + ip + " — Connect HP 589 Wi-Fi / Wi-Fi Direct, or tap WebScan.",
+                        ip + " पर स्कैनर नहीं मिला — HP 589 Wi-Fi Direct जोड़ें या WebScan खोलें।"),
+                "0"
+        };
+    }
+
+    private void deleteEsclJob(String jobUrl) {
+        if (jobUrl == null || jobUrl.isEmpty()) return;
+        try {
+            HttpURLConnection del = openPrinterHttp(jobUrl, "DELETE", 3000, 4000);
+            String pin = getSavedPin();
+            if (!pin.isEmpty()) {
+                String auth = Base64.encodeToString(("admin:" + pin).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+                del.setRequestProperty("Authorization", "Basic " + auth);
+            }
+            del.getResponseCode();
+        } catch (Exception ignored) {}
     }
 
     private void clearStuckEsclJobs(String baseUrl) {
@@ -3871,18 +4296,17 @@ public class MainActivity extends AppCompatActivity {
                 String jobUri = m.group(1).trim();
                 if (jobUri.isEmpty()) continue;
                 String fullUrl = jobUri.startsWith("http") ? jobUri : (baseUrl + (jobUri.startsWith("/") ? jobUri : "/" + jobUri));
-                try {
-                    HttpURLConnection del = openPrinterHttp(fullUrl, "DELETE", 3000, 4000);
-                    del.getResponseCode();
-                } catch (Exception ignored) {}
+                deleteEsclJob(fullUrl);
             }
         } catch (Exception ignored) {}
     }
 
-    private void runEsclScan(String ip, boolean isColor, int dpi, TextView st, ProgressBar pb, AlertDialog dlg) {
+    private void runEsclScanPro(String ip, int colorChoice, int dpi, int regionPreset, boolean isPreview,
+                                boolean doAutoCrop, boolean doAutoClean, TextView st, ProgressBar pb, ScanBitmapCallback cb) {
         new Thread(() -> {
+            String createdJobUrl = null;
             try {
-                uiHandler.post(() -> { st.setText("Checking HP 589 scanner capabilities..."); pb.setProgress(15); });
+                uiHandler.post(() -> { st.setText(tr("Connecting to HP 589 eSCL scanner...", "HP 589 स्कैनर से जुड़ रहे हैं...")); pb.setProgress(12); });
                 String[] bases = {"https://" + ip, "http://" + ip + ":8080", "http://" + ip};
                 String activeBase = null;
                 String capsXml = null;
@@ -3895,52 +4319,69 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }
                 if (activeBase == null) activeBase = "https://" + ip;
-
-                // Clear any old stuck scan job (main cause of HTTP 409 on HP Smart Tank 589)
                 clearStuckEsclJobs(activeBase);
+                if (cancelScanRequested) throw new Exception(tr("Scan cancelled.", "स्कैन रद्द किया गया।"));
 
-                // Parse exact platen limits from printer capabilities
                 String ver = "2.5";
                 int maxW = 2480, maxH = 3500;
+                int useDpi = dpi;
                 if (capsXml != null) {
                     Matcher mv = Pattern.compile("<[^>]*Version>([^<]+)</[^>]*Version>").matcher(capsXml);
                     if (mv.find()) ver = mv.group(1).trim();
                     Matcher mw = Pattern.compile("<[^>]*MaxWidth>(\\d+)</[^>]*MaxWidth>").matcher(capsXml);
-                    if (mw.find()) maxW = Math.min(2480, Integer.parseInt(mw.group(1)));
+                    if (mw.find()) maxW = Math.min(2550, Integer.parseInt(mw.group(1)));
                     Matcher mh = Pattern.compile("<[^>]*MaxHeight>(\\d+)</[^>]*MaxHeight>").matcher(capsXml);
-                    if (mh.find()) maxH = Math.min(3500, Integer.parseInt(mh.group(1)));
+                    if (mh.find()) maxH = Math.min(3508, Integer.parseInt(mh.group(1)));
+                    // Fallback DPI if 600 DPI is not supported by this firmware
+                    if (useDpi == 600 && !capsXml.contains(">600<")) useDpi = 300;
+                    if (useDpi == 150 && !capsXml.contains(">150<")) useDpi = capsXml.contains(">200<") ? 200 : 300;
                 }
 
-                String colorStr = isColor ? "RGB24" : "Grayscale8";
-                // Attempt 1: Minimal XML (no ScanRegions -> lets HP 589 auto-use full glass without 409 conflict!)
+                // Region Preset dimensions in eSCL ThreeHundredthsOfInches (300 units = 1 inch)
+                int regW = maxW, regH = maxH;
+                if (regionPreset == 1) { // ID Card / Top-Left Half-A4 (~12cm x 16cm -> super fast scan!)
+                    regW = Math.min(maxW, 1450);
+                    regH = Math.min(maxH, 1850);
+                } else if (regionPreset == 2) { // 4x6 Photo (1200 x 1800)
+                    regW = Math.min(maxW, 1220);
+                    regH = Math.min(maxH, 1820);
+                } else if (regionPreset == 3) { // Letter (2550 x 3300)
+                    regW = Math.min(maxW, 2550);
+                    regH = Math.min(maxH, 3300);
+                }
+
+                String colorStr = (colorChoice == 0) ? "RGB24" : "Grayscale8";
+                // Research finding: omit Document intent for Color scans so HP never forces grayscale!
+                String intentXml = isPreview ? "<scan:Intent>Preview</scan:Intent>"
+                        : (colorChoice == 0 ? "<scan:Intent>Photo</scan:Intent>" : "<scan:Intent>Document</scan:Intent>");
+
+                String regionXml = "<pwg:ScanRegions><pwg:ScanRegion>"
+                        + "<pwg:ContentRegionUnits>escl:ThreeHundredthsOfInches</pwg:ContentRegionUnits>"
+                        + "<pwg:Height>" + regH + "</pwg:Height><pwg:Width>" + regW + "</pwg:Width>"
+                        + "<pwg:XOffset>0</pwg:XOffset><pwg:YOffset>0</pwg:YOffset>"
+                        + "</pwg:ScanRegion></pwg:ScanRegions>";
+
+                String xmlRegion = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                        + "<scan:ScanSettings xmlns:scan=\"http://schemas.hp.com/imaging/escl/2011/05/03\" xmlns:pwg=\"http://www.pwg.org/schemas/2012/12/pwg\">"
+                        + "<pwg:Version>" + ver + "</pwg:Version>"
+                        + intentXml + regionXml
+                        + "<scan:InputSource>Platen</scan:InputSource>"
+                        + "<scan:ColorMode>" + colorStr + "</scan:ColorMode>"
+                        + "<scan:XResolution>" + useDpi + "</scan:XResolution>"
+                        + "<scan:YResolution>" + useDpi + "</scan:YResolution>"
+                        + "<pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat>"
+                        + "</scan:ScanSettings>";
+
                 String xmlMinimal = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
                         + "<scan:ScanSettings xmlns:scan=\"http://schemas.hp.com/imaging/escl/2011/05/03\" xmlns:pwg=\"http://www.pwg.org/schemas/2012/12/pwg\">"
                         + "<pwg:Version>" + ver + "</pwg:Version>"
-                        + "<scan:Intent>Document</scan:Intent>"
                         + "<scan:InputSource>Platen</scan:InputSource>"
                         + "<scan:ColorMode>" + colorStr + "</scan:ColorMode>"
-                        + "<scan:XResolution>" + dpi + "</scan:XResolution>"
-                        + "<scan:YResolution>" + dpi + "</scan:YResolution>"
+                        + "<scan:XResolution>" + useDpi + "</scan:XResolution>"
+                        + "<scan:YResolution>" + useDpi + "</scan:YResolution>"
                         + "<pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat>"
                         + "</scan:ScanSettings>";
 
-                // Attempt 2: Exact clamped capabilities XML
-                String xmlClamped = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
-                        + "<scan:ScanSettings xmlns:scan=\"http://schemas.hp.com/imaging/escl/2011/05/03\" xmlns:pwg=\"http://www.pwg.org/schemas/2012/12/pwg\">"
-                        + "<pwg:Version>" + ver + "</pwg:Version>"
-                        + "<pwg:ScanRegions><pwg:ScanRegion>"
-                        + "<pwg:ContentRegionUnits>escl:ThreeHundredthsOfInches</pwg:ContentRegionUnits>"
-                        + "<pwg:Height>" + maxH + "</pwg:Height><pwg:Width>" + maxW + "</pwg:Width>"
-                        + "<pwg:XOffset>0</pwg:XOffset><pwg:YOffset>0</pwg:YOffset>"
-                        + "</pwg:ScanRegion></pwg:ScanRegions>"
-                        + "<scan:InputSource>Platen</scan:InputSource>"
-                        + "<scan:ColorMode>" + colorStr + "</scan:ColorMode>"
-                        + "<scan:XResolution>300</scan:XResolution>"
-                        + "<scan:YResolution>300</scan:YResolution>"
-                        + "<pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat>"
-                        + "</scan:ScanSettings>";
-
-                // Attempt 3: Legacy eSCL 2.0 safe 200 DPI Letter/A4 XML
                 String xmlLegacy = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
                         + "<scan:ScanSettings xmlns:scan=\"http://schemas.hp.com/imaging/escl/2011/05/03\" xmlns:pwg=\"http://www.pwg.org/schemas/2012/12/pwg\">"
                         + "<pwg:Version>2.0</pwg:Version>"
@@ -3951,41 +4392,61 @@ public class MainActivity extends AppCompatActivity {
                         + "<pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat>"
                         + "</scan:ScanSettings>";
 
-                uiHandler.post(() -> { st.setText("Starting direct scan on HP 589..."); pb.setProgress(32); });
+                uiHandler.post(() -> { st.setText(tr("Sending scan command to HP 589...", "HP 589 को स्कैन कमांड भेज रहे हैं...")); pb.setProgress(28); });
 
-                String[] payloads = {xmlMinimal, xmlClamped, xmlLegacy};
+                // If specific sub-region (ID/4x6/Letter) chosen, try region XML first; otherwise minimal first!
+                String[] payloads = (regionPreset > 0) ? new String[]{xmlRegion, xmlMinimal, xmlLegacy}
+                        : new String[]{xmlMinimal, xmlRegion, xmlLegacy};
                 String loc = null;
                 String usedBase = activeBase;
                 StringBuilder errs = new StringBuilder();
+                boolean got403 = false;
 
                 outerLoop:
                 for (String payload : payloads) {
                     for (String b : bases) {
-                        String[] res = postEsclWithReason(b + "/eSCL/ScanJobs", payload);
-                        if (res[0] != null) {
-                            loc = res[0];
-                            usedBase = b;
-                            break outerLoop;
-                        } else {
-                            errs.append(res[1]).append(" ");
-                            if ("HTTP 409".equals(res[1]) || "HTTP 503".equals(res[1])) {
-                                clearStuckEsclJobs(b);
+                        if (cancelScanRequested) throw new Exception(tr("Scan cancelled.", "स्कैन रद्द किया गया।"));
+                        // Try normal Host first, then HP localhost quirk (from sane-airscan research)
+                        for (boolean useLocalhostQuirk : new boolean[]{false, true}) {
+                            String[] res = postEsclWithReason(b + "/eSCL/ScanJobs", payload, useLocalhostQuirk);
+                            if (res[0] != null) {
+                                loc = res[0];
+                                usedBase = b;
+                                break outerLoop;
+                            } else {
+                                if ("HTTP 403".equals(res[1]) || "HTTP 401".equals(res[1])) got403 = true;
+                                errs.append(res[1]).append(" ");
+                                if ("HTTP 409".equals(res[1]) || "HTTP 503".equals(res[1])) {
+                                    clearStuckEsclJobs(b);
+                                }
+                                // Only retry localhost quirk on 400/403/404, not on connection timeout
+                                if (!"HTTP 400".equals(res[1]) && !"HTTP 403".equals(res[1]) && !"HTTP 404".equals(res[1])) break;
                             }
                         }
                     }
                 }
 
                 if (loc == null) {
-                    throw new Exception("Scanner rejected (" + errs.toString().trim() + "). Tap 'WebScan' — keyboard & Auto-PIN now work!");
+                    if (got403) {
+                        throw new Exception(tr("HP 589 WebScan/eSCL is disabled (HTTP 403). Tap 'WebScan' above -> Security/Admin -> Enable WebScan!",
+                                "HP 589 में WebScan बंद है (HTTP 403)। ऊपर 'WebScan' टैप करके EWS -> Security में WebScan चालू करें!"));
+                    }
+                    throw new Exception(tr("Scanner busy/rejected (" + errs.toString().trim() + "). Tap 'WebScan' above as backup!",
+                            "स्कैनर व्यस्त/अस्वीकृत (" + errs.toString().trim() + ")। ऊपर 'WebScan' आज़माएँ।"));
                 }
                 if (loc.startsWith("/")) loc = usedBase + loc;
+                createdJobUrl = loc;
+                activeScanJobUrl = loc;
                 String docUrl = loc.endsWith("/") ? (loc + "NextDocument") : (loc + "/NextDocument");
 
-                uiHandler.post(() -> { st.setText("Printer scanning glass... Wait 5-10 sec"); pb.setProgress(60); });
+                uiHandler.post(() -> { st.setText(tr("HP 589 scanning glass... Please wait", "HP 589 ग्लास स्कैन कर रहा है... कृपया रुकें")); pb.setProgress(55); });
                 byte[] bytes = null;
-                for (int i = 0; i < 24; i++) {
-                    Thread.sleep(1200);
-                    HttpURLConnection c = openPrinterHttp(docUrl, "GET", 6000, 25000);
+                for (int i = 0; i < 32; i++) {
+                    if (cancelScanRequested) throw new Exception(tr("Scan cancelled.", "स्कैन रद्द किया गया।"));
+                    Thread.sleep(1000);
+                    final int prog = Math.min(88, 55 + i);
+                    uiHandler.post(() -> pb.setProgress(prog));
+                    HttpURLConnection c = openPrinterHttp(docUrl, "GET", 6000, 30000);
                     String pin = getSavedPin();
                     if (!pin.isEmpty()) {
                         String auth = Base64.encodeToString(("admin:" + pin).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
@@ -3999,35 +4460,46 @@ public class MainActivity extends AppCompatActivity {
                     if (code == 200) {
                         ByteArrayOutputStream baos = new ByteArrayOutputStream();
                         try (InputStream is = c.getInputStream()) {
-                            byte[] buf = new byte[8192]; int r;
-                            while ((r = is.read(buf)) != -1) baos.write(buf, 0, r);
+                            byte[] buf = new byte[16384]; int r;
+                            while ((r = is.read(buf)) != -1) {
+                                if (cancelScanRequested) throw new Exception(tr("Scan cancelled.", "स्कैन रद्द किया गया।"));
+                                baos.write(buf, 0, r);
+                            }
                         }
                         bytes = baos.toByteArray();
                         break;
                     }
                 }
-                if (bytes == null || bytes.length == 0) throw new Exception("Scan timed out! Check printer screen.");
+                if (bytes == null || bytes.length == 0) throw new Exception(tr("Scan timed out! Check HP 589 screen.", "स्कैन टाइमआउट! HP 589 प्रिंटर चेक करें।"));
                 Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
                 if (bmp == null) throw new Exception("Invalid scan image returned.");
+                if (doAutoCrop && !isPreview) bmp = autoTrimWhitespace(bmp);
 
+                final Bitmap finalBmp = bmp;
                 uiHandler.post(() -> {
-                    pb.setProgress(100); closePdf(); totalPages = 1; rawBmp = bmp; resetEditsOnly(); applyEditsToPreview();
-                    addPageToScanBatch(bmp);
-                    updateLoadedUiState("Scanned from HP 589 (Batch: " + scanBatchPages.size() + " pg)");
-                    dlg.dismiss();
-                    Toast.makeText(this, "Direct Scan Complete! (No PIN needed)", Toast.LENGTH_SHORT).show();
+                    pb.setProgress(100);
+                    cb.onResult(finalBmp);
                 });
             } catch (Exception e) {
-                uiHandler.post(() -> { st.setText(e.getMessage()); dlg.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true); });
+                uiHandler.post(() -> {
+                    pb.setProgress(0);
+                    st.setText(e.getMessage());
+                    cb.onResult(null);
+                });
+            } finally {
+                // CRITICAL FIX (sane-airscan research): Always release eSCL job so next page never hits HTTP 409!
+                if (createdJobUrl != null) deleteEsclJob(createdJobUrl);
+                activeScanJobUrl = null;
             }
         }).start();
     }
 
-    private String[] postEsclWithReason(String url, String xml) {
+    private String[] postEsclWithReason(String url, String xml, boolean useLocalhostHost) {
         try {
             HttpURLConnection c = openPrinterHttp(url, "POST", 4500, 12000);
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "text/xml; charset=utf-8");
+            if (useLocalhostHost) c.setRequestProperty("Host", "localhost");
             String pin = getSavedPin();
             if (!pin.isEmpty()) {
                 String auth = Base64.encodeToString(("admin:" + pin).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
@@ -6183,7 +6655,7 @@ public class MainActivity extends AppCompatActivity {
                 final String dlUrl = apkUrl;
                 uiHandler.post(() -> new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
                         .setTitle("Aman Print Update Check")
-                        .setMessage("Latest Release: " + relTitle + "\nUpdated: " + published + "\n\nInstalled: v4.0 (Direct install keeps all your settings!)")
+                        .setMessage("Latest Release: " + relTitle + "\nUpdated: " + published + "\n\nInstalled: v4.1 (Direct install keeps all your settings!)")
                         .setPositiveButton("Download APK", (d, w) -> {
                             try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(dlUrl))); } catch (Exception ignored) {}
                         })
