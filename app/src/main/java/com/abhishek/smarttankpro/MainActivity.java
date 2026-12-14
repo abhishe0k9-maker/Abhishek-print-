@@ -61,6 +61,28 @@ import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.segmentation.Segmentation;
+import com.google.mlkit.vision.segmentation.SegmentationMask;
+import com.google.mlkit.vision.segmentation.Segmenter;
+import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions;
+import com.google.mlkit.vision.text.TextRecognition;
+import com.google.mlkit.vision.text.TextRecognizer;
+import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions;
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
+import com.google.zxing.BarcodeFormat;
+import com.google.zxing.EncodeHintType;
+import com.google.zxing.MultiFormatWriter;
+import com.google.zxing.common.BitMatrix;
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader;
+import com.tom_roush.pdfbox.pdmodel.PDDocument;
+import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import javax.net.ssl.X509TrustManager;
 
 public class MainActivity extends AppCompatActivity {
@@ -83,6 +105,9 @@ public class MainActivity extends AppCompatActivity {
     private CheckBox inkSaverCheck, revCheck, collateCheck;
     private Spinner sizeSp, qualSp, scaleSp, marginSp, duplexSp, multiSp;
     private final List<LinearLayout> themedCards = new ArrayList<>();
+    private View statusDot;
+    private File unlockedPdfFile;
+    private int unlockedPdfPickMode = 0; // 1 = Unlock password PDF from menu
 
     private ParcelFileDescriptor pdfFd;
     private PdfRenderer pdfRen;
@@ -125,6 +150,7 @@ public class MainActivity extends AppCompatActivity {
             new ActivityResultContracts.OpenDocument(), uri -> {
                 if (uri != null) {
                     try { getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) {}
+                    if (unlockedPdfPickMode == 1) { unlockedPdfPickMode = 0; promptPdfPasswordAndUnlock(uri); return; }
                     if (pickTarget == 1) { autoExtractIdFromUri(uri); return; }
                     if (pickTarget == 2) { loadSecondIdBackUri(uri); return; }
                     saveRecentUri(uri);
@@ -235,12 +261,14 @@ public class MainActivity extends AppCompatActivity {
             curPage = savedInstanceState.getInt("curPage", 0);
         }
 
+        try { PDFBoxResourceLoader.init(getApplicationContext()); } catch (Exception ignored) {}
         buildUi();
         applyAppThemeUi();
         applyLanguageUi();
+        animateCardsIn();
         showEmptyHintPreview();
         refreshRecentBar();
-        bindToWifiNetwork(!connMode.equals("USB OTG"));
+        bindToWifiNetwork(false); // Keep 5G/4G internet free; printer sockets route directly via Wi-Fi
         startAutoDiscovery();
         autoReconnectSavedPrinter();
         checkUsb();
@@ -329,7 +357,36 @@ public class MainActivity extends AppCompatActivity {
         closePdf();
     }
 
-    // Bind app sockets & WebView to Wi-Fi so Wi-Fi Direct (192.168.223.1) works even when Mobile Data 5G is ON
+    private Network findWifiNetwork() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return null;
+            for (Network net : cm.getAllNetworks()) {
+                NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return net;
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private Network findInternetNetwork() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return null;
+            Network fallback = null;
+            for (Network net : cm.getAllNetworks()) {
+                NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                if (caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return net;
+                    if (fallback == null) fallback = net;
+                }
+            }
+            return fallback;
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    // Used temporarily for HP EWS/WebScan WebView only; unbinds on dismiss so 5G/4G internet stays active
     private void bindToWifiNetwork(boolean enable) {
         try {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
@@ -338,13 +395,17 @@ public class MainActivity extends AppCompatActivity {
                 cm.bindProcessToNetwork(null);
                 return;
             }
-            for (Network net : cm.getAllNetworks()) {
-                NetworkCapabilities caps = cm.getNetworkCapabilities(net);
-                if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-                    cm.bindProcessToNetwork(net);
-                    return;
-                }
-            }
+            Network wifi = findWifiNetwork();
+            if (wifi != null) cm.bindProcessToNetwork(wifi);
+        } catch (Exception ignored) {}
+    }
+
+    private void bindToInternetNetwork() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            Network net = findInternetNetwork();
+            cm.bindProcessToNetwork(net);
         } catch (Exception ignored) {}
     }
 
@@ -372,10 +433,11 @@ public class MainActivity extends AppCompatActivity {
                 || h.matches("^172\\.(1[6-9]|2[0-9]|3[0-1])\\..*");
     }
 
+    // Routes local printer requests over Wi-Fi socket directly WITHOUT blocking 5G mobile data
     private HttpURLConnection openPrinterHttp(String urlStr, String method, int connectMs, int readMs) throws IOException {
-        bindToWifiNetwork(true);
         URL url = new URL(urlStr);
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        Network wifi = findWifiNetwork();
+        HttpURLConnection conn = (HttpURLConnection) (wifi != null ? wifi.openConnection(url) : url.openConnection());
         if (conn instanceof HttpsURLConnection && isLocalPrinterHost(url.getHost())) {
             HttpsURLConnection https = (HttpsURLConnection) conn;
             SSLSocketFactory sf = getLocalPrinterSslFactory();
@@ -386,6 +448,19 @@ public class MainActivity extends AppCompatActivity {
         conn.setConnectTimeout(connectMs);
         conn.setReadTimeout(readMs);
         conn.setRequestMethod(method);
+        return conn;
+    }
+
+    // Routes online features (Web Print, URL Download, GitHub Updater) over validated internet (5G/4G or Wi-Fi)
+    private HttpURLConnection openInternetHttp(String urlStr, String method, int connectMs, int readMs) throws IOException {
+        URL url = new URL(urlStr);
+        Network net = findInternetNetwork();
+        HttpURLConnection conn = (HttpURLConnection) (net != null ? net.openConnection(url) : url.openConnection());
+        conn.setInstanceFollowRedirects(true);
+        conn.setConnectTimeout(connectMs);
+        conn.setReadTimeout(readMs);
+        conn.setRequestMethod(method);
+        conn.setRequestProperty("User-Agent", "AmanPrint/2.0 (Android)");
         return conn;
     }
 
@@ -583,12 +658,40 @@ public class MainActivity extends AppCompatActivity {
         GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{c1, c2});
         g.setCornerRadius(dp(r)); return g;
     }
+    private Drawable makeRippleBg(int fill, int stroke, int sw, float r, int rippleColor) {
+        GradientDrawable content = bg(fill, stroke, sw, r);
+        return new RippleDrawable(ColorStateList.valueOf(rippleColor), content, content);
+    }
+
     private void bounce(View v) {
         v.setOnTouchListener((view, e) -> {
-            if (e.getAction() == MotionEvent.ACTION_DOWN) view.animate().scaleX(0.96f).scaleY(0.96f).setDuration(70).start();
-            else if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) view.animate().scaleX(1f).scaleY(1f).setDuration(110).start();
+            if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                view.animate().scaleX(0.95f).scaleY(0.95f).setDuration(80).start();
+            } else if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
+                view.animate().scaleX(1f).scaleY(1f).setDuration(220)
+                        .setInterpolator(new OvershootInterpolator(2.2f)).start();
+            }
             return false;
         });
+    }
+
+    private void animateCardsIn() {
+        for (int i = 0; i < themedCards.size(); i++) {
+            View card = themedCards.get(i);
+            card.setAlpha(0f);
+            card.setTranslationY(dp(22));
+            card.animate().alpha(1f).translationY(0f)
+                    .setStartDelay(i * 45L).setDuration(300)
+                    .setInterpolator(new DecelerateInterpolator(1.8f)).start();
+        }
+    }
+
+    private void startStatusDotPulse(View dot) {
+        if (dot == null) return;
+        ObjectAnimator pulse = ObjectAnimator.ofFloat(dot, View.ALPHA, 1f, 0.25f, 1f);
+        pulse.setDuration(1400);
+        pulse.setRepeatCount(ValueAnimator.INFINITE);
+        pulse.start();
     }
     private void closePdf() {
         pageToken++; thumbToken++; previewToken++;
@@ -815,58 +918,73 @@ public class MainActivity extends AppCompatActivity {
 
         LinearLayout hdr = new LinearLayout(this);
         hdr.setOrientation(LinearLayout.VERTICAL);
-        hdr.setBackground(grad(Color.parseColor("#0F5A9C"), Color.parseColor("#0077C8"), 18));
+        hdr.setBackground(grad(Color.parseColor("#0A4582"), Color.parseColor("#0284C7"), 22));
         hdr.setPadding(dp(16), dp(14), dp(16), dp(14));
-        hdr.setElevation(dp(5));
+        hdr.setElevation(dp(8));
 
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
         ImageView logoImg = new ImageView(this);
         logoImg.setImageBitmap(makeAmanLogoBitmap(dp(34)));
         LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(34), dp(34));
-        logoLp.setMargins(0, 0, dp(10), 0); logoImg.setLayoutParams(logoLp);
+        logoLp.setMargins(0, 0, dp(8), 0); logoImg.setLayoutParams(logoLp);
         top.addView(logoImg);
 
         TextView ttl = new TextView(this);
         ttl.setText("Aman Print");
-        ttl.setTextSize(20); ttl.setTypeface(null, Typeface.BOLD); ttl.setTextColor(Color.WHITE);
+        ttl.setSingleLine(true); ttl.setEllipsize(TextUtils.TruncateAt.END);
+        ttl.setTextSize(18); ttl.setTypeface(null, Typeface.BOLD); ttl.setTextColor(Color.WHITE);
         ttl.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         top.addView(ttl);
 
         themeBtn = new Button(this);
-        themeBtn.setText("Dark UI"); themeBtn.setAllCaps(false); themeBtn.setTextSize(11); themeBtn.setTypeface(null, Typeface.BOLD);
-        themeBtn.setTextColor(Color.WHITE); themeBtn.setBackground(bg(Color.parseColor("#083B66"), 0, 0, 14));
-        themeBtn.setPadding(dp(10), dp(4), dp(10), dp(4)); themeBtn.setMinHeight(0); themeBtn.setMinimumHeight(0);
+        themeBtn.setText("Dark"); themeBtn.setAllCaps(false); themeBtn.setSingleLine(true); themeBtn.setTextSize(11); themeBtn.setTypeface(null, Typeface.BOLD);
+        themeBtn.setTextColor(Color.WHITE); themeBtn.setBackground(makeRippleBg(Color.parseColor("#07315A"), 0, 0, 14, Color.parseColor("#33FFFFFF")));
+        themeBtn.setPadding(dp(9), dp(2), dp(9), dp(2)); themeBtn.setMinHeight(0); themeBtn.setMinimumHeight(0); themeBtn.setMinWidth(0); themeBtn.setMinimumWidth(0);
         LinearLayout.LayoutParams thLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28));
-        thLp.setMargins(0, 0, dp(6), 0); themeBtn.setLayoutParams(thLp);
-        themeBtn.setOnClickListener(v -> toggleAppTheme());
+        thLp.setMargins(0, 0, dp(5), 0); themeBtn.setLayoutParams(thLp);
+        bounce(themeBtn); themeBtn.setOnClickListener(v -> toggleAppTheme());
         top.addView(themeBtn);
 
         langBtn = new Button(this);
-        langBtn.setText(hindiUi ? "EN" : "हिंदी"); langBtn.setAllCaps(false); langBtn.setTextSize(11); langBtn.setTypeface(null, Typeface.BOLD);
-        langBtn.setTextColor(Color.WHITE); langBtn.setBackground(bg(Color.parseColor("#083B66"), 0, 0, 14));
-        langBtn.setPadding(dp(9), dp(4), dp(9), dp(4)); langBtn.setMinHeight(0); langBtn.setMinimumHeight(0);
+        langBtn.setText(hindiUi ? "EN" : "हिंदी"); langBtn.setAllCaps(false); langBtn.setSingleLine(true); langBtn.setTextSize(11); langBtn.setTypeface(null, Typeface.BOLD);
+        langBtn.setTextColor(Color.WHITE); langBtn.setBackground(makeRippleBg(Color.parseColor("#07315A"), 0, 0, 14, Color.parseColor("#33FFFFFF")));
+        langBtn.setPadding(dp(9), dp(2), dp(9), dp(2)); langBtn.setMinHeight(0); langBtn.setMinimumHeight(0); langBtn.setMinWidth(0); langBtn.setMinimumWidth(0);
         LinearLayout.LayoutParams lnLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28));
-        lnLp.setMargins(0, 0, dp(6), 0); langBtn.setLayoutParams(lnLp);
-        langBtn.setOnClickListener(v -> toggleLanguage());
+        lnLp.setMargins(0, 0, dp(5), 0); langBtn.setLayoutParams(lnLp);
+        bounce(langBtn); langBtn.setOnClickListener(v -> toggleLanguage());
         top.addView(langBtn);
 
         badgeTxt = new TextView(this);
-        badgeTxt.setText("Wi-Fi"); badgeTxt.setTextSize(11); badgeTxt.setTypeface(null, Typeface.BOLD);
-        badgeTxt.setTextColor(Color.parseColor("#0F5A9C")); badgeTxt.setBackground(bg(Color.parseColor("#E0F2FE"), 0, 0, 14));
-        badgeTxt.setPadding(dp(10), dp(4), dp(10), dp(4));
+        badgeTxt.setText("Wi-Fi"); badgeTxt.setSingleLine(true); badgeTxt.setTextSize(10); badgeTxt.setTypeface(null, Typeface.BOLD);
+        badgeTxt.setTextColor(Color.parseColor("#0A4582")); badgeTxt.setBackground(bg(Color.parseColor("#E0F2FE"), 0, 0, 14));
+        badgeTxt.setPadding(dp(8), dp(4), dp(8), dp(4));
         top.addView(badgeTxt);
         hdr.addView(top);
 
+        LinearLayout stRow = new LinearLayout(this);
+        stRow.setOrientation(LinearLayout.HORIZONTAL);
+        stRow.setGravity(Gravity.CENTER_VERTICAL);
+        stRow.setPadding(0, dp(8), 0, dp(10));
+        stRow.setOnClickListener(v -> openPrinterManagerDialog());
+
+        statusDot = new View(this);
+        statusDot.setBackground(bg(Color.parseColor("#4ADE80"), 0, 0, 6));
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(9), dp(9));
+        dotLp.setMargins(0, 0, dp(7), 0);
+        statusDot.setLayoutParams(dotLp);
+        stRow.addView(statusDot);
+        startStatusDotPulse(statusDot);
+
         statusTxt = new TextView(this);
-        statusTxt.setText(printerName + " (" + printerIp + ") — Tap for Printers & Status");
+        statusTxt.setText(printerName + " (" + printerIp + ") — Tap for Printers");
         statusTxt.setTextSize(12); statusTxt.setTextColor(Color.parseColor("#E0F2FE"));
-        statusTxt.setPadding(0, dp(6), 0, dp(10));
-        statusTxt.setOnClickListener(v -> openPrinterManagerDialog());
-        hdr.addView(statusTxt);
+        statusTxt.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        stRow.addView(statusTxt);
+        hdr.addView(stRow);
 
         LinearLayout mBar = new LinearLayout(this);
-        mBar.setBackground(bg(Color.parseColor("#083B66"), 0, 0, 12));
+        mBar.setBackground(bg(Color.parseColor("#07315A"), 0, 0, 14));
         mBar.setPadding(dp(3), dp(3), dp(3), dp(3));
         String[] modes = {"Wi-Fi", "Wi-Fi Direct", "USB OTG"};
         for (int i = 0; i < 3; i++) {
@@ -892,20 +1010,26 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout r2 = new LinearLayout(this); r2.setPadding(0, dp(8), 0, 0);
         r2.addView(iconTile("Camera Scan", 3, "#F0FDF4", "#15803D", v -> launchCamera()));
         gap(r2, 8);
-        r2.addView(iconTile("ID Card (Auto)", 4, "#FEF3C7", "#B45309", v -> idDialog()));
+        r2.addView(iconTile("ID Card Auto", 4, "#FEF3C7", "#B45309", v -> idDialog()));
         act.addView(r2);
 
         LinearLayout r3 = new LinearLayout(this); r3.setPadding(0, dp(8), 0, 0);
         r3.addView(iconTile("Passport Sheet", 5, "#FCE7F3", "#BE185D", v -> startPassportSheet()));
         gap(r3, 8);
-        r3.addView(iconTile("Ink & Status", 6, "#F3E8FF", "#6D28D9", v -> openInkAndDashboard()));
+        r3.addView(iconTile("Web & URL", 1, "#E0F2FE", "#0369A1", v -> openWebAndUrlPrintDialog()));
         act.addView(r3);
 
         LinearLayout r4 = new LinearLayout(this); r4.setPadding(0, dp(8), 0, 0);
-        r4.addView(iconTile("PDF & Photo Tools", 1, "#EEF2FF", "#4338CA", v -> openPdfToolsDialog()));
+        r4.addView(iconTile("PDF & AI Tools", 9, "#EEF2FF", "#4338CA", v -> openPdfToolsDialog()));
         gap(r4, 8);
-        r4.addView(iconTile("Presets & History", 9, "#F0FDFA", "#0F766E", v -> openPresetsAndHistoryDialog()));
+        r4.addView(iconTile("QR & Presets", 5, "#F0FDFA", "#0F766E", v -> openQrAndPresetsHub()));
         act.addView(r4);
+
+        LinearLayout r5 = new LinearLayout(this); r5.setPadding(0, dp(8), 0, 0);
+        r5.addView(iconTile("Ink & Status", 6, "#F3E8FF", "#6D28D9", v -> openInkAndDashboard()));
+        gap(r5, 8);
+        r5.addView(iconTile("Check Update", 8, "#FFF7ED", "#C2410C", v -> checkAppUpdateFromGitHub()));
+        act.addView(r5);
 
         recentRowBox = new LinearLayout(this);
         recentRowBox.setOrientation(LinearLayout.HORIZONTAL);
@@ -1057,6 +1181,12 @@ public class MainActivity extends AppCompatActivity {
         gap(edActRow2, 6);
         edActRow2.addView(cleanBtn("Reset", "#FEE2E2", "#991B1B", v -> { resetEditsOnly(); applyEditsToPreview(); }));
         editorBox.addView(edActRow2);
+
+        LinearLayout edActRow3 = new LinearLayout(this); edActRow3.setPadding(0, dp(6), 0, 0);
+        edActRow3.addView(cleanBtn("AI BG Cutout (ML Kit)", "#EDE9FE", "#5B21B6", v -> openAiBackgroundCutoutDialog()));
+        gap(edActRow3, 6);
+        edActRow3.addView(cleanBtn("AI OCR (Hindi/EN)", "#FEF3C7", "#92400E", v -> openAiOcrDialog()));
+        editorBox.addView(edActRow3);
 
         editCard.addView(editorBox);
         rootBox.addView(editCard);
@@ -1396,7 +1526,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void applyAppThemeUi() {
-        if (themeBtn != null) themeBtn.setText(darkUi ? tr("Light UI", "लाइट") : tr("Dark UI", "डार्क"));
+        try { getWindow().setStatusBarColor(darkUi ? Color.parseColor("#0B1220") : Color.parseColor("#0A4582")); } catch (Exception ignored) {}
+        if (themeBtn != null) themeBtn.setText(darkUi ? tr("Light", "लाइट") : tr("Dark", "डार्क"));
         if (outerRoot != null) outerRoot.setBackgroundColor(darkUi ? Color.parseColor("#0F172A") : Color.parseColor("#EEF2F6"));
         if (stickyBar != null) stickyBar.setBackgroundColor(darkUi ? Color.parseColor("#1E293B") : Color.WHITE);
         if (estBadgeTxt != null) estBadgeTxt.setTextColor(darkUi ? Color.parseColor("#CBD5E1") : Color.parseColor("#475569"));
@@ -1435,7 +1566,7 @@ public class MainActivity extends AppCompatActivity {
     private void applyLanguageUi() {
         if (langBtn != null) langBtn.setText(hindiUi ? "EN" : "हिंदी");
         if (printCtaBtn != null) printCtaBtn.setText(tr("PRINT NOW", "प्रिंट करें"));
-        if (themeBtn != null) themeBtn.setText(darkUi ? tr("Light UI", "लाइट") : tr("Dark UI", "डार्क"));
+        if (themeBtn != null) themeBtn.setText(darkUi ? tr("Light", "लाइट") : tr("Dark", "डार्क"));
         if (rawBmp == null && pdfRen == null && pageTxt != null) {
             pageTxt.setText(tr("Select a file or scan from printer", "फ़ाइल चुनें या प्रिंटर से स्कैन करें"));
         }
@@ -1463,7 +1594,7 @@ public class MainActivity extends AppCompatActivity {
         Button b = new Button(this);
         b.setText(t); b.setAllCaps(false); b.setSingleLine(true); b.setTextSize(13); b.setTypeface(null, Typeface.BOLD);
         int fg = Color.parseColor(fgHex);
-        b.setTextColor(fg); b.setBackground(bg(Color.parseColor(bgHex), 0, 0, 12));
+        b.setTextColor(fg); b.setBackground(makeRippleBg(Color.parseColor(bgHex), 0, 0, 14, Color.parseColor("#220F5A9C")));
         b.setCompoundDrawablesWithIntrinsicBounds(makeVectorIcon(iconId, fg), null, null, null);
         b.setCompoundDrawablePadding(dp(6));
         b.setPadding(dp(10), 0, dp(10), 0); b.setMinHeight(0); b.setMinimumHeight(0); b.setStateListAnimator(null);
@@ -1474,7 +1605,7 @@ public class MainActivity extends AppCompatActivity {
     private Button cleanBtn(String t, String bgHex, String fgHex, View.OnClickListener l) {
         Button b = new Button(this);
         b.setText(t); b.setAllCaps(false); b.setSingleLine(true); b.setTextSize(12); b.setTypeface(null, Typeface.BOLD);
-        b.setTextColor(Color.parseColor(fgHex)); b.setBackground(bg(Color.parseColor(bgHex), 0, 0, 10));
+        b.setTextColor(Color.parseColor(fgHex)); b.setBackground(makeRippleBg(Color.parseColor(bgHex), 0, 0, 11, Color.parseColor("#22000000")));
         b.setPadding(dp(6), 0, dp(6), 0); b.setMinHeight(0); b.setMinimumHeight(0); b.setStateListAnimator(null);
         b.setLayoutParams(new LinearLayout.LayoutParams(0, dp(38), 1f));
         bounce(b); b.setOnClickListener(l); return b;
@@ -1543,15 +1674,13 @@ public class MainActivity extends AppCompatActivity {
     private void setMode(String m) {
         TransitionManager.beginDelayedTransition(rootBox, new AutoTransition().setDuration(160));
         connMode = m; badgeTxt.setText(m); refreshModeUi();
+        bindToWifiNetwork(false);
         if (m.equals("Wi-Fi Direct")) {
-            bindToWifiNetwork(true);
             printerIp = "192.168.223.1";
-            statusTxt.setText("Wi-Fi Direct: 192.168.223.1 — Tap for Printers & Status");
+            statusTxt.setText("Wi-Fi Direct: 192.168.223.1 — Tap for Printers");
         } else if (m.equals("USB OTG")) {
-            bindToWifiNetwork(false);
             checkUsb();
         } else {
-            bindToWifiNetwork(true);
             statusTxt.setText("Home Wi-Fi: " + printerName + " (" + printerIp + ")");
         }
         getSharedPreferences("aman_print_prefs", MODE_PRIVATE).edit()
@@ -1636,6 +1765,9 @@ public class MainActivity extends AppCompatActivity {
                 closePdf(); totalPages = 1; rawBmp = b; resetEditsOnly(); applyEditsToPreview();
                 updateLoadedUiState(tr("Photo Loaded — Tap preview to Zoom", "फ़ोटो लोड हुई — ज़ूम के लिए टैप करें"));
             }
+        } catch (SecurityException se) {
+            closePdf();
+            promptPdfPasswordAndUnlock(uri);
         } catch (OutOfMemoryError oom) {
             Toast.makeText(this, "Image too large! Try a smaller photo.", Toast.LENGTH_LONG).show();
         } catch (Exception e) {
@@ -3291,6 +3423,7 @@ public class MainActivity extends AppCompatActivity {
                     try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://" + printerIp))); } catch (Exception ignored) {}
                 })
                 .setPositiveButton("Close", null).create();
+        inkDlgRef[0].setOnDismissListener(d -> bindToWifiNetwork(false));
         inkDlgRef[0].show();
         enableDialogKeyboard(inkDlgRef[0]);
     }
@@ -3344,6 +3477,7 @@ public class MainActivity extends AppCompatActivity {
                     try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception ignored) {}
                 })
                 .setPositiveButton("Close", null).create();
+        dlg.setOnDismissListener(d -> bindToWifiNetwork(false));
         dlg.show();
         enableDialogKeyboard(dlg);
     }
@@ -3666,26 +3800,32 @@ public class MainActivity extends AppCompatActivity {
 
     private void openPdfToolsDialog() {
         String[] tools = {
-                "1. Photos to PDF (Multiple Photos -> 1 PDF)",
-                "2. Merge Multiple PDFs (Combine 2+ PDFs)",
-                "3. Export PDF Pages to JPG Photos",
-                "4. Compress PDF (Shrink Size for Upload)",
-                "5. Watermark, Header/Footer & Page Numbers",
-                "6. Sign / Draw / Add Text on Page (Form Fill)",
-                "7. Compress Photo to Exact KB (50 / 100 / 200 KB)",
-                "8. Multi-Page Scan Batch (" + scanBatchPages.size() + " pages -> PDF)"
+                "1. Unlock Password PDF (Open & Remove Password)",
+                "2. AI Background Cutout (ML Kit Studio BG)",
+                "3. AI OCR Text Scanner (Hindi + English)",
+                "4. Photos to PDF (Multiple Photos -> 1 PDF)",
+                "5. Merge Multiple PDFs (Combine 2+ PDFs)",
+                "6. Export PDF Pages to JPG Photos",
+                "7. Compress PDF (Shrink Size for Upload)",
+                "8. Watermark, Header/Footer & Page Numbers",
+                "9. Sign / Draw / Add Text on Page (Form Fill)",
+                "10. Compress Photo to Exact KB (50 / 100 / 200 KB)",
+                "11. Multi-Page Scan Batch (" + scanBatchPages.size() + " pages -> PDF)"
         };
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
-                .setTitle("PDF & Photo Tools (100% Offline)")
+                .setTitle("PDF & AI Studio Tools")
                 .setItems(tools, (d, w) -> {
-                    if (w == 0) { multiPickMode = 1; multiPicker.launch(new String[]{"image/*"}); }
-                    else if (w == 1) { multiPickMode = 2; multiPicker.launch(new String[]{"application/pdf"}); }
-                    else if (w == 2) exportPdfPagesAsJpgs();
-                    else if (w == 3) openCompressPdfDialog();
-                    else if (w == 4) openWatermarkDialog();
-                    else if (w == 5) openSignAndTextDialog();
-                    else if (w == 6) openPhotoKbCompressDialog();
-                    else if (w == 7) openScanBatchDialog();
+                    if (w == 0) { unlockedPdfPickMode = 1; picker.launch(new String[]{"application/pdf"}); }
+                    else if (w == 1) openAiBackgroundCutoutDialog();
+                    else if (w == 2) openAiOcrDialog();
+                    else if (w == 3) { multiPickMode = 1; multiPicker.launch(new String[]{"image/*"}); }
+                    else if (w == 4) { multiPickMode = 2; multiPicker.launch(new String[]{"application/pdf"}); }
+                    else if (w == 5) exportPdfPagesAsJpgs();
+                    else if (w == 6) openCompressPdfDialog();
+                    else if (w == 7) openWatermarkDialog();
+                    else if (w == 8) openSignAndTextDialog();
+                    else if (w == 9) openPhotoKbCompressDialog();
+                    else if (w == 10) openScanBatchDialog();
                 }).show();
     }
 
@@ -4114,6 +4254,590 @@ public class MainActivity extends AppCompatActivity {
             } catch (Exception e) {
                 uiHandler.post(() -> Toast.makeText(this, "Scan PDF failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
             } finally { doc.close(); }
+        });
+    }
+
+
+    // =========================================================================
+    // V2.0 PRO MODULES: PASSWORD PDF, AI BG CUTOUT, AI OCR, WEB PRINT, QR, UPDATER
+    // =========================================================================
+
+    private void promptPdfPasswordAndUnlock(Uri lockedUri) {
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(18), dp(14), dp(18), dp(8));
+        TextView hint = new TextView(this);
+        hint.setText(tr("This PDF is password-protected. Enter password to open & unlock:", "यह PDF पासवर्ड से सुरक्षित है। खोलने और अनलॉक करने के लिए पासवर्ड लिखें:"));
+        hint.setTextColor(Color.parseColor("#0F172A")); hint.setTextSize(13);
+        box.addView(hint);
+
+        EditText pwEd = new EditText(this);
+        pwEd.setHint("PDF Password");
+        pwEd.setSingleLine(true); pwEd.setTextColor(Color.parseColor("#0F172A"));
+        pwEd.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        box.addView(pwEd);
+
+        CheckBox saveUnlockedCb = new CheckBox(this);
+        saveUnlockedCb.setText("Also save unlocked PDF in Downloads");
+        saveUnlockedCb.setChecked(true);
+        saveUnlockedCb.setTextColor(Color.parseColor("#0F172A"));
+        box.addView(saveUnlockedCb);
+
+        AlertDialog dlg = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                .setTitle("Unlock Password PDF").setView(box)
+                .setPositiveButton("Unlock & Open", (d, w) -> {
+                    String pass = pwEd.getText().toString();
+                    boolean saveDl = saveUnlockedCb.isChecked();
+                    unlockPasswordPdf(lockedUri, pass, saveDl);
+                })
+                .setNegativeButton("Cancel", null).create();
+        dlg.show();
+        enableDialogKeyboard(dlg);
+    }
+
+    private void unlockPasswordPdf(Uri lockedUri, String password, boolean saveCopyInDownloads) {
+        Toast.makeText(this, "Unlocking PDF...", Toast.LENGTH_SHORT).show();
+        ioEx.execute(() -> {
+            PDDocument pdDoc = null;
+            try {
+                try (InputStream is = getContentResolver().openInputStream(lockedUri)) {
+                    if (is == null) throw new Exception("Cannot open PDF file");
+                    pdDoc = PDDocument.load(is, password);
+                }
+                pdDoc.setAllSecurityToBeRemoved(true);
+                File dir = new File(getCacheDir(), "camera");
+                dir.mkdirs();
+                File outFile = new File(dir, "unlocked_" + System.currentTimeMillis() + ".pdf");
+                pdDoc.save(outFile);
+                pdDoc.close(); pdDoc = null;
+
+                if (unlockedPdfFile != null && unlockedPdfFile.exists()) unlockedPdfFile.delete();
+                unlockedPdfFile = outFile;
+
+                String savedName = null;
+                if (saveCopyInDownloads) {
+                    savedName = "AmanPrint_Unlocked_" + System.currentTimeMillis() + ".pdf";
+                    saveFileBytesToDownloads(outFile, savedName, "application/pdf");
+                }
+                final Uri localUri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", outFile);
+                final String msg = savedName != null ? ("PDF unlocked & saved: " + savedName) : "PDF unlocked & opened!";
+                uiHandler.post(() -> {
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                    loadUri(localUri);
+                });
+            } catch (InvalidPasswordException ipe) {
+                uiHandler.post(() -> {
+                    Toast.makeText(this, "Wrong password! Try again.", Toast.LENGTH_LONG).show();
+                    promptPdfPasswordAndUnlock(lockedUri);
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> Toast.makeText(this, "Unlock failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            } finally {
+                try { if (pdDoc != null) pdDoc.close(); } catch (Exception ignored) {}
+            }
+        });
+    }
+
+    private void saveFileBytesToDownloads(File srcFile, String name, String mime) throws Exception {
+        if (Build.VERSION.SDK_INT >= 29) {
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
+            cv.put(MediaStore.Downloads.MIME_TYPE, mime);
+            cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+            Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+            if (uri == null) throw new Exception("Downloads write failed");
+            try (InputStream is = new FileInputStream(srcFile); OutputStream os = getContentResolver().openOutputStream(uri)) {
+                byte[] buf = new byte[8192]; int r;
+                while ((r = is.read(buf)) != -1) os.write(buf, 0, r);
+            }
+        } else {
+            File dst = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), name);
+            try (InputStream is = new FileInputStream(srcFile); OutputStream os = new FileOutputStream(dst)) {
+                byte[] buf = new byte[8192]; int r;
+                while ((r = is.read(buf)) != -1) os.write(buf, 0, r);
+            }
+        }
+    }
+
+    // AI Background Cutout using ML Kit Selfie Segmentation (smooth feathered edges!)
+    private void openAiBackgroundCutoutDialog() {
+        if (rawBmp == null) { Toast.makeText(this, "Open a portrait or passport photo first!", Toast.LENGTH_SHORT).show(); return; }
+        String[] choices = {
+                "Studio White Background",
+                "Passport Light Blue (#D6EAFF)",
+                "Official Deep Blue (#2563EB)",
+                "Passport Red (#DC2626)",
+                "Soft Studio Gray (#E2E8F0)"
+        };
+        int[] colors = {
+                Color.WHITE,
+                Color.parseColor("#D6EAFF"),
+                Color.parseColor("#2563EB"),
+                Color.parseColor("#DC2626"),
+                Color.parseColor("#E2E8F0")
+        };
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                .setTitle("AI Background Cutout (ML Kit)")
+                .setItems(choices, (d, w) -> runMlKitBackgroundCutout(colors[w])).show();
+    }
+
+    private void runMlKitBackgroundCutout(int targetBgColor) {
+        final Bitmap src = rawBmp;
+        if (src == null) return;
+        Toast.makeText(this, "AI segmenting person... Please wait", Toast.LENGTH_SHORT).show();
+
+        SelfieSegmenterOptions opts = new SelfieSegmenterOptions.Builder()
+                .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
+                .build();
+        final Segmenter segmenter = Segmentation.getClient(opts);
+        InputImage image = InputImage.fromBitmap(src, 0);
+
+        segmenter.process(image)
+                .addOnSuccessListener(mask -> ioEx.execute(() -> {
+                    try {
+                        int w = src.getWidth(), h = src.getHeight();
+                        int mw = mask.getWidth(), mh = mask.getHeight();
+                        ByteBuffer buf = mask.getBuffer();
+                        buf.rewind();
+                        float[] confs = new float[mw * mh];
+                        int nFloats = Math.min(confs.length, buf.remaining() / 4);
+                        for (int i = 0; i < nFloats; i++) confs[i] = buf.getFloat();
+
+                        int[] pixels = new int[w * h];
+                        src.getPixels(pixels, 0, w, 0, 0, w, h);
+                        int bgR = (targetBgColor >> 16) & 0xFF;
+                        int bgG = (targetBgColor >> 8) & 0xFF;
+                        int bgB = targetBgColor & 0xFF;
+
+                        for (int y = 0; y < h; y++) {
+                            int my = Math.min(mh - 1, (y * mh) / h);
+                            int rowOff = y * w;
+                            int mRowOff = my * mw;
+                            for (int x = 0; x < w; x++) {
+                                int mx = Math.min(mw - 1, (x * mw) / w);
+                                float c = confs[mRowOff + mx];
+                                // Smooth feathering between 0.25 and 0.78 for clean hair/shoulder edges
+                                float alpha = Math.max(0f, Math.min(1f, (c - 0.25f) / 0.53f));
+                                if (alpha < 0.995f) {
+                                    int px = pixels[rowOff + x];
+                                    int r = (px >> 16) & 0xFF, g = (px >> 8) & 0xFF, b = px & 0xFF;
+                                    int nr = Math.round(r * alpha + bgR * (1f - alpha));
+                                    int ng = Math.round(g * alpha + bgG * (1f - alpha));
+                                    int nb = Math.round(b * alpha + bgB * (1f - alpha));
+                                    pixels[rowOff + x] = Color.rgb(nr, ng, nb);
+                                }
+                            }
+                        }
+                        Bitmap result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                        result.setPixels(pixels, 0, w, 0, 0, w, h);
+                        uiHandler.post(() -> {
+                            rawBmp = result;
+                            previewBaseOf = null;
+                            bgCleanMode = 0;
+                            refreshBgBtnsUi();
+                            applyEditsToPreview();
+                            Toast.makeText(this, "AI Background replaced cleanly!", Toast.LENGTH_SHORT).show();
+                        });
+                    } catch (Exception e) {
+                        uiHandler.post(() -> Toast.makeText(this, "AI Cutout error: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                    } finally {
+                        try { segmenter.close(); } catch (Exception ignored) {}
+                    }
+                }))
+                .addOnFailureListener(e -> {
+                    try { segmenter.close(); } catch (Exception ignored) {}
+                    Toast.makeText(this, "AI Cutout failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                });
+    }
+
+    // AI OCR Text Scanner (Hindi Devanagari + English)
+    private void openAiOcrDialog() {
+        if (rawBmp == null) { Toast.makeText(this, "Open or scan a document/photo first!", Toast.LENGTH_SHORT).show(); return; }
+        String[] langs = {"English & Numbers (Fast)", "Hindi + English (Devanagari)"};
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                .setTitle("AI OCR — Extract Text from Page")
+                .setItems(langs, (d, w) -> runMlKitOcr(w == 1)).show();
+    }
+
+    private void runMlKitOcr(boolean hindiMode) {
+        final Bitmap src = applyAllEdits(rawBmp);
+        if (src == null) return;
+        Toast.makeText(this, "Reading text with AI...", Toast.LENGTH_SHORT).show();
+        final TextRecognizer rec = hindiMode
+                ? TextRecognition.getClient(new DevanagariTextRecognizerOptions.Builder().build())
+                : TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+        rec.process(InputImage.fromBitmap(src, 0))
+                .addOnSuccessListener(visionText -> {
+                    try { rec.close(); } catch (Exception ignored) {}
+                    String text = visionText.getText() == null ? "" : visionText.getText().trim();
+                    if (text.isEmpty()) {
+                        Toast.makeText(this, "No readable text found on this page.", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    showOcrResultDialog(text);
+                })
+                .addOnFailureListener(e -> {
+                    try { rec.close(); } catch (Exception ignored) {}
+                    Toast.makeText(this, "OCR failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                });
+    }
+
+    private void showOcrResultDialog(String extractedText) {
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(14), dp(10), dp(14), dp(8));
+        EditText ed = new EditText(this);
+        ed.setText(extractedText);
+        ed.setTextSize(13); ed.setTextColor(Color.parseColor("#0F172A"));
+        ed.setGravity(Gravity.TOP | Gravity.START);
+        ed.setBackground(bg(Color.parseColor("#F8FAFC"), Color.parseColor("#CBD5E1"), dp(1), 10));
+        ed.setPadding(dp(10), dp(10), dp(10), dp(10));
+        ed.setMinLines(8); ed.setMaxLines(14);
+        box.addView(ed);
+
+        AlertDialog dlg = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                .setTitle("Extracted Text (Editable)")
+                .setView(box)
+                .setPositiveButton("Copy Text", (d, w) -> {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("AmanPrint OCR", ed.getText().toString()));
+                    Toast.makeText(this, "Copied to clipboard!", Toast.LENGTH_SHORT).show();
+                })
+                .setNeutralButton("Make A4 Print Page", (d, w) -> {
+                    Bitmap page = renderTextToA4Bitmap(ed.getText().toString());
+                    closePdf(); totalPages = 1; rawBmp = page; previewBaseOf = null; resetEditsOnly(); applyEditsToPreview();
+                    updateLoadedUiState("Clean Typed Text Page Ready — Tap PRINT NOW");
+                })
+                .setNegativeButton("Share", (d, w) -> {
+                    Intent sh = new Intent(Intent.ACTION_SEND);
+                    sh.setType("text/plain");
+                    sh.putExtra(Intent.EXTRA_TEXT, ed.getText().toString());
+                    startActivity(Intent.createChooser(sh, "Share OCR Text"));
+                }).create();
+        dlg.show();
+        enableDialogKeyboard(dlg);
+    }
+
+    private Bitmap renderTextToA4Bitmap(String text) {
+        Bitmap bmp = Bitmap.createBitmap(2480, 3508, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp); c.drawColor(Color.WHITE);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(Color.parseColor("#0F172A"));
+        p.setTextSize(50f);
+        float margin = 170f, maxW = 2480f - margin * 2f, y = 210f, lineH = 72f;
+        for (String para : text.split("\\n")) {
+            if (para.trim().isEmpty()) { y += lineH * 0.6f; continue; }
+            StringBuilder line = new StringBuilder();
+            for (String word : para.split("\\s+")) {
+                String test = line.length() == 0 ? word : (line + " " + word);
+                if (p.measureText(test) > maxW && line.length() > 0) {
+                    c.drawText(line.toString(), margin, y, p);
+                    y += lineH;
+                    line = new StringBuilder(word);
+                    if (y > 3340f) break;
+                } else {
+                    line = new StringBuilder(test);
+                }
+            }
+            if (line.length() > 0 && y <= 3340f) {
+                c.drawText(line.toString(), margin, y, p);
+                y += lineH;
+            }
+            if (y > 3340f) break;
+        }
+        return bmp;
+    }
+
+    // Web Page Print & Direct URL PDF/Image Downloader (Uses 5G/Internet while Wi-Fi Direct stays connected!)
+    private void openWebAndUrlPrintDialog() {
+        String[] opts = {
+                "1. Open Web Browser & Print Any Webpage / Admit Card",
+                "2. Download & Print Direct PDF / Photo URL"
+        };
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                .setTitle("Web & Internet Print")
+                .setItems(opts, (d, w) -> {
+                    if (w == 0) openInAppWebBrowserPrint("https://www.google.com");
+                    else openDirectUrlDownloadDialog();
+                }).show();
+    }
+
+    private void openInAppWebBrowserPrint(String startUrl) {
+        bindToInternetNetwork();
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(10), dp(10), dp(10), dp(8));
+
+        LinearLayout navBar = new LinearLayout(this); navBar.setGravity(Gravity.CENTER_VERTICAL); navBar.setPadding(0, 0, 0, dp(6));
+        EditText urlEd = new EditText(this);
+        urlEd.setText(startUrl); urlEd.setHint("Enter URL or search...");
+        urlEd.setSingleLine(true); urlEd.setTextSize(13); urlEd.setTextColor(Color.parseColor("#0F172A"));
+        urlEd.setBackground(bg(Color.parseColor("#F8FAFC"), Color.parseColor("#CBD5E1"), dp(1), 8));
+        urlEd.setPadding(dp(10), dp(6), dp(10), dp(6));
+        urlEd.setLayoutParams(new LinearLayout.LayoutParams(0, dp(38), 1f));
+        navBar.addView(urlEd); gap(navBar, 6);
+
+        WebView wv = new WebView(this);
+        wv.setFocusable(true); wv.setFocusableInTouchMode(true);
+        WebSettings ws = wv.getSettings();
+        ws.setJavaScriptEnabled(true); ws.setDomStorageEnabled(true);
+        ws.setLoadWithOverviewMode(true); ws.setUseWideViewPort(true);
+        ws.setBuiltInZoomControls(true); ws.setDisplayZoomControls(false);
+        wv.setWebViewClient(new WebViewClient() {
+            @Override public void onPageFinished(WebView view, String url) {
+                if (url != null) urlEd.setText(url);
+            }
+        });
+
+        Button goBtn = cleanBtn("Go", "#0F5A9C", "#FFFFFF", v -> {
+            String q = urlEd.getText().toString().trim();
+            if (q.isEmpty()) return;
+            if (!q.startsWith("http://") && !q.startsWith("https://")) {
+                q = q.contains(".") && !q.contains(" ") ? ("https://" + q) : ("https://www.google.com/search?q=" + Uri.encode(q));
+            }
+            wv.loadUrl(q);
+        });
+        goBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(56), dp(38)));
+        navBar.addView(goBtn);
+        box.addView(navBar);
+
+        LinearLayout ctrlRow = new LinearLayout(this); ctrlRow.setPadding(0, 0, 0, dp(6));
+        ctrlRow.addView(cleanBtn("◀ Back", "#F1F5F9", "#0F172A", v -> { if (wv.canGoBack()) wv.goBack(); }));
+        gap(ctrlRow, 6);
+        ctrlRow.addView(cleanBtn("Reload", "#F1F5F9", "#0F172A", v -> wv.reload()));
+        gap(ctrlRow, 6);
+        final AlertDialog[] dlgRef = new AlertDialog[1];
+        ctrlRow.addView(cleanBtn("Capture & Print", "#DCFCE7", "#166534", v -> {
+            try {
+                int w = Math.max(1, wv.getWidth());
+                int h = Math.max(1, Math.min(wv.getHeight() * 3, Math.max(wv.getHeight(), Math.round(wv.getContentHeight() * wv.getScale()))));
+                Bitmap shot = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                Canvas canvas = new Canvas(shot);
+                canvas.drawColor(Color.WHITE);
+                wv.draw(canvas);
+                closePdf(); totalPages = 1; rawBmp = shot; previewBaseOf = null; resetEditsOnly(); applyEditsToPreview();
+                updateLoadedUiState("Webpage Captured — Tap PRINT NOW or Save PDF");
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+            } catch (Exception e) {
+                Toast.makeText(this, "Capture failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+            }
+        }));
+        box.addView(ctrlRow);
+
+        wv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(400)));
+        wv.loadUrl(startUrl);
+        box.addView(wv);
+
+        dlgRef[0] = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                .setTitle("Web Print Browser").setView(box).setPositiveButton("Close", null).create();
+        dlgRef[0].setOnDismissListener(d -> bindToWifiNetwork(false));
+        dlgRef[0].show();
+        enableDialogKeyboard(dlgRef[0]);
+    }
+
+    private void openDirectUrlDownloadDialog() {
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(18), dp(14), dp(18), dp(8));
+        EditText ed = new EditText(this);
+        ed.setHint("https://example.com/document.pdf or .jpg");
+        ed.setSingleLine(true); ed.setTextColor(Color.parseColor("#0F172A"));
+        box.addView(ed);
+
+        AlertDialog dlg = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                .setTitle("Download & Print URL")
+                .setView(box)
+                .setPositiveButton("Download & Load", (d, w) -> {
+                    String u = ed.getText().toString().trim();
+                    if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://" + u;
+                    downloadAndLoadRemoteUrl(u);
+                })
+                .setNegativeButton("Cancel", null).create();
+        dlg.show();
+        enableDialogKeyboard(dlg);
+    }
+
+    private void downloadAndLoadRemoteUrl(String urlStr) {
+        Toast.makeText(this, "Downloading file...", Toast.LENGTH_SHORT).show();
+        ioEx.execute(() -> {
+            try {
+                HttpURLConnection c = openInternetHttp(urlStr, "GET", 8000, 25000);
+                int code = c.getResponseCode();
+                if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
+                String ct = c.getContentType();
+                boolean isPdf = (ct != null && ct.toLowerCase(Locale.US).contains("pdf")) || urlStr.toLowerCase(Locale.US).contains(".pdf");
+                File dir = new File(getCacheDir(), "camera"); dir.mkdirs();
+                File out = new File(dir, "web_" + System.currentTimeMillis() + (isPdf ? ".pdf" : ".jpg"));
+                try (InputStream is = c.getInputStream(); FileOutputStream fos = new FileOutputStream(out)) {
+                    byte[] buf = new byte[8192]; int r;
+                    while ((r = is.read(buf)) != -1) fos.write(buf, 0, r);
+                }
+                Uri localUri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", out);
+                uiHandler.post(() -> {
+                    loadUri(localUri);
+                    Toast.makeText(this, "Downloaded & ready to print!", Toast.LENGTH_SHORT).show();
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> Toast.makeText(this, "Download failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        });
+    }
+
+    // Printable QR Studio (UPI Payment Poster, Wi-Fi Share Card, Website/Text QR) + Presets Hub
+    private void openQrAndPresetsHub() {
+        String[] opts = {
+                "1. Saved Print Presets & History (Reprint)",
+                "2. Printable UPI Payment QR Poster",
+                "3. Printable Wi-Fi Share QR Card",
+                "4. Custom Website / Text QR Poster"
+        };
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                .setTitle("QR Studio & Presets")
+                .setItems(opts, (d, w) -> {
+                    if (w == 0) openPresetsAndHistoryDialog();
+                    else if (w == 1) openUpiQrDialog();
+                    else if (w == 2) openWifiQrDialog();
+                    else openCustomQrDialog();
+                }).show();
+    }
+
+    private Bitmap generateQrBitmap(String content, int sizePx) throws Exception {
+        Map<EncodeHintType, Object> hints = new EnumMap<>(EncodeHintType.class);
+        hints.put(EncodeHintType.MARGIN, 1);
+        hints.put(EncodeHintType.CHARACTER_SET, "UTF-8");
+        BitMatrix matrix = new MultiFormatWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints);
+        int[] pixels = new int[sizePx * sizePx];
+        for (int y = 0; y < sizePx; y++) {
+            int off = y * sizePx;
+            for (int x = 0; x < sizePx; x++) {
+                pixels[off + x] = matrix.get(x, y) ? Color.BLACK : Color.WHITE;
+            }
+        }
+        Bitmap bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
+        bmp.setPixels(pixels, 0, sizePx, 0, 0, sizePx, sizePx);
+        return bmp;
+    }
+
+    private void buildPrintableQrPoster(String qrPayload, String headerTitle, String mainLabel, String subLabel, int accentColor) {
+        try {
+            Bitmap poster = Bitmap.createBitmap(2480, 3508, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(poster); c.drawColor(Color.WHITE);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+            // Header banner
+            p.setColor(accentColor);
+            c.drawRoundRect(160, 180, 2320, 560, 60, 60, p);
+            p.setColor(Color.WHITE); p.setTextSize(105f); p.setTypeface(Typeface.DEFAULT_BOLD); p.setTextAlign(Paint.Align.CENTER);
+            c.drawText(headerTitle, 1240, 410, p);
+
+            // QR Card Frame
+            p.setStyle(Paint.Style.STROKE); p.setColor(Color.parseColor("#CBD5E1")); p.setStrokeWidth(10f);
+            c.drawRoundRect(280, 680, 2200, 2600, 60, 60, p);
+            Bitmap qr = generateQrBitmap(qrPayload, 1680);
+            c.drawBitmap(qr, 400, 800, null);
+
+            // Footer labels
+            p.setStyle(Paint.Style.FILL); p.setColor(Color.parseColor("#0F172A")); p.setTextSize(86f);
+            c.drawText(mainLabel, 1240, 2820, p);
+            p.setColor(Color.parseColor("#475569")); p.setTextSize(56f); p.setTypeface(Typeface.DEFAULT);
+            c.drawText(subLabel, 1240, 2940, p);
+            p.setColor(Color.parseColor("#94A3B8")); p.setTextSize(42f);
+            c.drawText("Created with Aman Print", 1240, 3260, p);
+
+            closePdf(); totalPages = 1; rawBmp = poster; previewBaseOf = null; resetEditsOnly(); setColor(0); sizeSp.setSelection(0);
+            applyEditsToPreview();
+            updateLoadedUiState(headerTitle + " QR Poster Ready — Tap PRINT NOW");
+        } catch (Exception e) {
+            Toast.makeText(this, "QR error: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void openUpiQrDialog() {
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(18), dp(12), dp(18), dp(8));
+        EditText nameEd = new EditText(this); nameEd.setHint("Shop / Your Name"); nameEd.setTextColor(Color.parseColor("#0F172A")); box.addView(nameEd);
+        EditText upiEd = new EditText(this); upiEd.setHint("UPI ID (e.g. name@okaxis)"); upiEd.setTextColor(Color.parseColor("#0F172A")); box.addView(upiEd);
+        EditText amtEd = new EditText(this); amtEd.setHint("Fixed Amount in Rs (optional)"); amtEd.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL); amtEd.setTextColor(Color.parseColor("#0F172A")); box.addView(amtEd);
+
+        AlertDialog dlg = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                .setTitle("UPI Payment QR Poster").setView(box)
+                .setPositiveButton("Create Poster", (d, w) -> {
+                    String nm = nameEd.getText().toString().trim();
+                    String pa = upiEd.getText().toString().trim();
+                    String am = amtEd.getText().toString().trim();
+                    if (pa.isEmpty()) { Toast.makeText(this, "Enter valid UPI ID", Toast.LENGTH_SHORT).show(); return; }
+                    if (nm.isEmpty()) nm = pa;
+                    String uri = "upi://pay?pa=" + Uri.encode(pa) + "&pn=" + Uri.encode(nm) + "&cu=INR" + (am.isEmpty() ? "" : ("&am=" + Uri.encode(am)));
+                    buildPrintableQrPoster(uri, "SCAN & PAY (UPI)", nm, pa + (am.isEmpty() ? "" : ("  •  Rs. " + am)), Color.parseColor("#0F5A9C"));
+                }).setNegativeButton("Cancel", null).create();
+        dlg.show(); enableDialogKeyboard(dlg);
+    }
+
+    private void openWifiQrDialog() {
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(18), dp(12), dp(18), dp(8));
+        EditText ssidEd = new EditText(this); ssidEd.setHint("Wi-Fi Network Name (SSID)"); ssidEd.setTextColor(Color.parseColor("#0F172A")); box.addView(ssidEd);
+        EditText passEd = new EditText(this); passEd.setHint("Wi-Fi Password (leave empty if Open)"); passEd.setTextColor(Color.parseColor("#0F172A")); box.addView(passEd);
+
+        AlertDialog dlg = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                .setTitle("Wi-Fi Share QR Card").setView(box)
+                .setPositiveButton("Create Card", (d, w) -> {
+                    String s = ssidEd.getText().toString().trim();
+                    String p = passEd.getText().toString().trim();
+                    if (s.isEmpty()) { Toast.makeText(this, "Enter Wi-Fi name", Toast.LENGTH_SHORT).show(); return; }
+                    String sec = p.isEmpty() ? "nopass" : "WPA";
+                    String payload = "WIFI:T:" + sec + ";S:" + s + ";P:" + p + ";;";
+                    buildPrintableQrPoster(payload, "SCAN TO JOIN WI-FI", "Network: " + s, "Point phone camera at QR to connect", Color.parseColor("#0F766E"));
+                }).setNegativeButton("Cancel", null).create();
+        dlg.show(); enableDialogKeyboard(dlg);
+    }
+
+    private void openCustomQrDialog() {
+        LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(18), dp(12), dp(18), dp(8));
+        EditText titleEd = new EditText(this); titleEd.setHint("Poster Title (e.g. Visit Website)"); titleEd.setTextColor(Color.parseColor("#0F172A")); box.addView(titleEd);
+        EditText linkEd = new EditText(this); linkEd.setHint("URL or Text to encode"); linkEd.setTextColor(Color.parseColor("#0F172A")); box.addView(linkEd);
+
+        AlertDialog dlg = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                .setTitle("Custom QR Poster").setView(box)
+                .setPositiveButton("Create Poster", (d, w) -> {
+                    String t = titleEd.getText().toString().trim();
+                    String l = linkEd.getText().toString().trim();
+                    if (l.isEmpty()) { Toast.makeText(this, "Enter URL or text", Toast.LENGTH_SHORT).show(); return; }
+                    if (t.isEmpty()) t = "SCAN QR CODE";
+                    buildPrintableQrPoster(l, t.toUpperCase(Locale.US), t, l.length() > 42 ? l.substring(0, 42) + "..." : l, Color.parseColor("#4338CA"));
+                }).setNegativeButton("Cancel", null).create();
+        dlg.show(); enableDialogKeyboard(dlg);
+    }
+
+    // In-App GitHub Releases Update Checker
+    private void checkAppUpdateFromGitHub() {
+        Toast.makeText(this, "Checking GitHub Releases for latest Aman Print...", Toast.LENGTH_SHORT).show();
+        ioEx.execute(() -> {
+            try {
+                HttpURLConnection c = openInternetHttp("https://api.github.com/repos/abhishe0k9-maker/Abhishek-print-/releases/latest", "GET", 6000, 10000);
+                c.setRequestProperty("Accept", "application/vnd.github+json");
+                int code = c.getResponseCode();
+                if (code != 200) throw new Exception("GitHub HTTP " + code);
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(c.getInputStream()))) {
+                    String line; while ((line = br.readLine()) != null) sb.append(line);
+                }
+                JSONObject json = new JSONObject(sb.toString());
+                String relTitle = json.optString("name", "Aman Print Latest");
+                String published = json.optString("published_at", "").replace("T", " ").replace("Z", "");
+                String pageUrl = json.optString("html_url", "https://github.com/abhishe0k9-maker/Abhishek-print-/releases");
+                String apkUrl = pageUrl;
+                JSONArray assets = json.optJSONArray("assets");
+                if (assets != null) {
+                    for (int i = 0; i < assets.length(); i++) {
+                        JSONObject a = assets.getJSONObject(i);
+                        if (a.optString("name", "").endsWith(".apk")) {
+                            apkUrl = a.optString("browser_download_url", pageUrl);
+                            break;
+                        }
+                    }
+                }
+                final String dlUrl = apkUrl;
+                uiHandler.post(() -> new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                        .setTitle("Aman Print Update Check")
+                        .setMessage("Latest Release: " + relTitle + "\nUpdated: " + published + "\n\nInstalled: v2.0 (Direct install keeps all your settings!)")
+                        .setPositiveButton("Download APK", (d, w) -> {
+                            try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(dlUrl))); } catch (Exception ignored) {}
+                        })
+                        .setNegativeButton("Close", null).show());
+            } catch (Exception e) {
+                uiHandler.post(() -> Toast.makeText(this, "Update check failed (check internet): " + e.getMessage(), Toast.LENGTH_LONG).show());
+            }
         });
     }
 
