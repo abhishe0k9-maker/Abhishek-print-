@@ -10,8 +10,8 @@ android {
         applicationId "com.abhishek.smarttankpro"
         minSdk 26
         targetSdk 34
-        versionCode 3
-        versionName "2.0"
+        versionCode 4
+        versionName "4.0"
     }
 
     signingConfigs {
@@ -61,6 +61,7 @@ android {
 dependencies {
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'com.google.android.material:material:1.12.0'
+    implementation 'com.google.android.gms:play-services-mlkit-document-scanner:16.0.0'
     implementation 'com.tom-roush:pdfbox-android:2.0.27.0'
     implementation 'com.google.mlkit:segmentation-selfie:16.0.0-beta6'
     implementation 'com.google.mlkit:text-recognition:16.0.1'
