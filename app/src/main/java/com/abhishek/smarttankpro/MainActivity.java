@@ -105,9 +105,25 @@ public class MainActivity extends AppCompatActivity {
     private CheckBox inkSaverCheck, revCheck, collateCheck;
     private Spinner sizeSp, qualSp, scaleSp, marginSp, duplexSp, multiSp;
     private final List<LinearLayout> themedCards = new ArrayList<>();
+    private final List<TextView> sectionHeadings = new ArrayList<>();
     private View statusDot;
     private File unlockedPdfFile;
     private int unlockedPdfPickMode = 0; // 1 = Unlock password PDF from menu
+
+    // v3.0 Modern 4-Tab Animated UI & Auto-Smart Engine fields
+    private FrameLayout appWrapper, tabContainer;
+    private LinearLayout bottomNavBar, toastPillBox, updateBannerBox, smartAutoCard, smartAutoStrip, printerInkBox, printerHistoryBox;
+    private TextView toastPillTxt, updateBannerTxt, smartAutoTitle, printerLiveStatusTxt;
+    private ImageView studioPreviewImg;
+    private final ScrollView[] tabViews = new ScrollView[4];
+    private final LinearLayout[] navItems = new LinearLayout[4];
+    private final LinearLayout[] navPills = new LinearLayout[4];
+    private final ImageView[] navIcons = new ImageView[4];
+    private final TextView[] navLabels = new TextView[4];
+    private int currentTab = 0;
+    private int currentDocKind = 0; // 0=Empty, 1=PDF, 2=Photo, 3=Scan, 4=IDCard
+    private String pendingUpdateUrl = "";
+    private ObjectAnimator ctaGlowAnim;
 
     private ParcelFileDescriptor pdfFd;
     private PdfRenderer pdfRen;
@@ -270,8 +286,8 @@ public class MainActivity extends AppCompatActivity {
         refreshRecentBar();
         bindToWifiNetwork(false); // Keep 5G/4G internet free; printer sockets route directly via Wi-Fi
         startAutoDiscovery();
-        autoReconnectSavedPrinter();
-        checkUsb();
+        autoSmartConnectPrinter();
+        uiHandler.postDelayed(this::checkAppUpdateSilently, 2200);
 
         if (!lastLoadedUriStr.isEmpty()) {
             try { loadUri(Uri.parse(lastLoadedUriStr)); } catch (Exception ignored) {}
@@ -348,6 +364,8 @@ public class MainActivity extends AppCompatActivity {
     @Override protected void onDestroy() {
         super.onDestroy();
         cancelPrintRequested = true;
+        uiHandler.removeCallbacks(hideToastRunnable);
+        if (ctaGlowAnim != null) ctaGlowAnim.cancel();
         pdfEx.shutdownNow();
         thumbEx.shutdownNow();
         previewEx.shutdownNow();
@@ -666,12 +684,37 @@ public class MainActivity extends AppCompatActivity {
     private void bounce(View v) {
         v.setOnTouchListener((view, e) -> {
             if (e.getAction() == MotionEvent.ACTION_DOWN) {
-                view.animate().scaleX(0.95f).scaleY(0.95f).setDuration(80).start();
+                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                view.animate().scaleX(0.94f).scaleY(0.94f).setDuration(75).start();
             } else if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
-                view.animate().scaleX(1f).scaleY(1f).setDuration(220)
-                        .setInterpolator(new OvershootInterpolator(2.2f)).start();
+                view.animate().scaleX(1f).scaleY(1f).setDuration(240)
+                        .setInterpolator(new OvershootInterpolator(2.4f)).start();
             }
             return false;
+        });
+    }
+
+    private final Runnable hideToastRunnable = () -> {
+        if (toastPillBox != null) {
+            toastPillBox.animate().alpha(0f).translationY(-dp(64)).setDuration(220)
+                    .withEndAction(() -> toastPillBox.setVisibility(View.GONE)).start();
+        }
+    };
+
+    private void showCoolToast(String msg) {
+        uiHandler.post(() -> {
+            if (toastPillBox == null || toastPillTxt == null) {
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+                return;
+            }
+            uiHandler.removeCallbacks(hideToastRunnable);
+            toastPillTxt.setText(msg);
+            toastPillBox.setVisibility(View.VISIBLE);
+            toastPillBox.setAlpha(0f);
+            toastPillBox.setTranslationY(-dp(48));
+            toastPillBox.animate().alpha(1f).translationY(0f).setDuration(260)
+                    .setInterpolator(new OvershootInterpolator(1.5f)).start();
+            uiHandler.postDelayed(hideToastRunnable, 2500);
         });
     }
 
@@ -708,24 +751,35 @@ public class MainActivity extends AppCompatActivity {
         closePdf();
         previewToken++;
         rawBmp = null; idFront = null; idBack = null; lastIdSourceBmp = null; lastLoadedUriStr = "";
-        totalPages = 0; curPage = 0; copyCount = 1; maskIdDigits = false;
+        totalPages = 0; curPage = 0; copyCount = 1; maskIdDigits = false; currentDocKind = 0;
         if (copyValTxt != null) copyValTxt.setText("1");
         if (pageRangeEdit != null) pageRangeEdit.setText("");
         if (idToolsRow1 != null) idToolsRow1.setVisibility(View.GONE);
         if (idToolsRow2 != null) idToolsRow2.setVisibility(View.GONE);
         if (clearDocBtn != null) clearDocBtn.setVisibility(View.GONE);
         if (zoomPreviewBtn != null) zoomPreviewBtn.setVisibility(View.GONE);
+        if (smartAutoCard != null) smartAutoCard.setVisibility(View.GONE);
         resetEditsOnly();
         showEmptyHintPreview();
-        if (pageTxt != null) pageTxt.setText(tr("Select a file or scan from printer", "फ़ाइल चुनें या प्रिंटर से स्कैन करें"));
+        if (pageTxt != null) pageTxt.setText(tr("Tap below to open a file or scan", "फ़ाइल चुनने या स्कैन करने के लिए टैप करें"));
         updateEstBadge();
+        updateCtaPulse(false);
     }
 
     private void updateLoadedUiState(String label) {
-        pageTxt.setText(label);
-        clearDocBtn.setVisibility(View.VISIBLE);
-        zoomPreviewBtn.setVisibility(View.VISIBLE);
+        if (pageTxt != null) pageTxt.setText(label);
+        if (clearDocBtn != null) clearDocBtn.setVisibility(View.VISIBLE);
+        if (zoomPreviewBtn != null) zoomPreviewBtn.setVisibility(View.VISIBLE);
         updateEstBadge();
+        updateCtaPulse(true);
+        if (label != null) {
+            String low = label.toLowerCase(Locale.US);
+            if (low.contains("id card")) updateSmartAutoBar(4);
+            else if (low.contains("scan")) updateSmartAutoBar(3);
+            else if (pdfRen != null) updateSmartAutoBar(1);
+            else updateSmartAutoBar(2);
+        }
+        if (currentTab != 0 && currentTab != 1) switchTab(0);
     }
 
     private Drawable makeVectorIcon(int type, int color) {
@@ -876,50 +930,22 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void buildUi() {
+        appWrapper = new FrameLayout(this);
+
         outerRoot = new LinearLayout(this);
         outerRoot.setOrientation(LinearLayout.VERTICAL);
-        outerRoot.setBackgroundColor(Color.parseColor("#EEF2F6"));
+        outerRoot.setBackgroundColor(Color.parseColor("#F4F6FB"));
+        outerRoot.setLayoutParams(new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        mainScroll = new ScrollView(this);
-        mainScroll.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        rootBox = new LinearLayout(this);
-        rootBox.setOrientation(LinearLayout.VERTICAL);
-        rootBox.setPadding(dp(14), dp(12), dp(14), dp(18));
-        mainScroll.addView(rootBox);
-        outerRoot.addView(mainScroll);
-
-        stickyBar = new LinearLayout(this);
-        stickyBar.setOrientation(LinearLayout.HORIZONTAL);
-        stickyBar.setGravity(Gravity.CENTER_VERTICAL);
-        stickyBar.setBackgroundColor(Color.WHITE);
-        stickyBar.setPadding(dp(14), dp(10), dp(14), dp(12));
-        stickyBar.setElevation(dp(12));
-
-        estBadgeTxt = new TextView(this);
-        estBadgeTxt.setText("1 Copy\nA4 Normal");
-        estBadgeTxt.setTextSize(11); estBadgeTxt.setTypeface(null, Typeface.BOLD);
-        estBadgeTxt.setTextColor(Color.parseColor("#475569"));
-        estBadgeTxt.setPadding(0, 0, dp(10), 0);
-        stickyBar.addView(estBadgeTxt);
-
-        printCtaBtn = new Button(this);
-        Button printBtn = printCtaBtn;
-        printBtn.setText(tr("PRINT NOW", "प्रिंट करें"));
-        printBtn.setAllCaps(false); printBtn.setTextSize(16); printBtn.setTypeface(null, Typeface.BOLD);
-        printBtn.setTextColor(Color.WHITE);
-        printBtn.setBackground(grad(Color.parseColor("#0F5A9C"), Color.parseColor("#0077C8"), 14));
-        printBtn.setCompoundDrawablesWithIntrinsicBounds(makeVectorIcon(7, Color.WHITE), null, null, null);
-        printBtn.setCompoundDrawablePadding(dp(8));
-        printBtn.setPadding(dp(20), 0, dp(20), 0);
-        printBtn.setLayoutParams(new LinearLayout.LayoutParams(0, dp(50), 1f));
-        bounce(printBtn); printBtn.setOnClickListener(v -> openInAppPrintSheet());
-        stickyBar.addView(printBtn);
-        outerRoot.addView(stickyBar);
-
+        // 1. SLEEK COMPACT TOP APP BAR (Gradient Hero — Single Clean Line!)
         LinearLayout hdr = new LinearLayout(this);
         hdr.setOrientation(LinearLayout.VERTICAL);
-        hdr.setBackground(grad(Color.parseColor("#0A4582"), Color.parseColor("#0284C7"), 22));
-        hdr.setPadding(dp(16), dp(14), dp(16), dp(14));
+        GradientDrawable hdrGrad = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.parseColor("#0F172A"), Color.parseColor("#1D4ED8"), Color.parseColor("#0284C7")});
+        float rBot = dp(24);
+        hdrGrad.setCornerRadii(new float[]{0, 0, 0, 0, rBot, rBot, rBot, rBot});
+        hdr.setBackground(hdrGrad);
+        hdr.setPadding(dp(16), dp(12), dp(16), dp(12));
         hdr.setElevation(dp(8));
 
         LinearLayout top = new LinearLayout(this);
@@ -927,148 +953,158 @@ public class MainActivity extends AppCompatActivity {
         ImageView logoImg = new ImageView(this);
         logoImg.setImageBitmap(makeAmanLogoBitmap(dp(34)));
         LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(34), dp(34));
-        logoLp.setMargins(0, 0, dp(8), 0); logoImg.setLayoutParams(logoLp);
+        logoLp.setMargins(0, 0, dp(10), 0); logoImg.setLayoutParams(logoLp);
         top.addView(logoImg);
 
         TextView ttl = new TextView(this);
         ttl.setText("Aman Print");
         ttl.setSingleLine(true); ttl.setEllipsize(TextUtils.TruncateAt.END);
-        ttl.setTextSize(18); ttl.setTypeface(null, Typeface.BOLD); ttl.setTextColor(Color.WHITE);
+        ttl.setTextSize(19); ttl.setTypeface(null, Typeface.BOLD); ttl.setTextColor(Color.WHITE);
         ttl.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         top.addView(ttl);
 
         themeBtn = new Button(this);
         themeBtn.setText("Dark"); themeBtn.setAllCaps(false); themeBtn.setSingleLine(true); themeBtn.setTextSize(11); themeBtn.setTypeface(null, Typeface.BOLD);
-        themeBtn.setTextColor(Color.WHITE); themeBtn.setBackground(makeRippleBg(Color.parseColor("#07315A"), 0, 0, 14, Color.parseColor("#33FFFFFF")));
-        themeBtn.setPadding(dp(9), dp(2), dp(9), dp(2)); themeBtn.setMinHeight(0); themeBtn.setMinimumHeight(0); themeBtn.setMinWidth(0); themeBtn.setMinimumWidth(0);
+        themeBtn.setTextColor(Color.WHITE); themeBtn.setBackground(makeRippleBg(Color.parseColor("#26FFFFFF"), 0, 0, 14, Color.parseColor("#44FFFFFF")));
+        themeBtn.setPadding(dp(10), dp(2), dp(10), dp(2)); themeBtn.setMinHeight(0); themeBtn.setMinimumHeight(0); themeBtn.setMinWidth(0); themeBtn.setMinimumWidth(0);
         LinearLayout.LayoutParams thLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28));
-        thLp.setMargins(0, 0, dp(5), 0); themeBtn.setLayoutParams(thLp);
+        thLp.setMargins(0, 0, dp(6), 0); themeBtn.setLayoutParams(thLp);
         bounce(themeBtn); themeBtn.setOnClickListener(v -> toggleAppTheme());
         top.addView(themeBtn);
 
         langBtn = new Button(this);
         langBtn.setText(hindiUi ? "EN" : "हिंदी"); langBtn.setAllCaps(false); langBtn.setSingleLine(true); langBtn.setTextSize(11); langBtn.setTypeface(null, Typeface.BOLD);
-        langBtn.setTextColor(Color.WHITE); langBtn.setBackground(makeRippleBg(Color.parseColor("#07315A"), 0, 0, 14, Color.parseColor("#33FFFFFF")));
-        langBtn.setPadding(dp(9), dp(2), dp(9), dp(2)); langBtn.setMinHeight(0); langBtn.setMinimumHeight(0); langBtn.setMinWidth(0); langBtn.setMinimumWidth(0);
+        langBtn.setTextColor(Color.WHITE); langBtn.setBackground(makeRippleBg(Color.parseColor("#26FFFFFF"), 0, 0, 14, Color.parseColor("#44FFFFFF")));
+        langBtn.setPadding(dp(10), dp(2), dp(10), dp(2)); langBtn.setMinHeight(0); langBtn.setMinimumHeight(0); langBtn.setMinWidth(0); langBtn.setMinimumWidth(0);
         LinearLayout.LayoutParams lnLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28));
-        lnLp.setMargins(0, 0, dp(5), 0); langBtn.setLayoutParams(lnLp);
+        lnLp.setMargins(0, 0, dp(6), 0); langBtn.setLayoutParams(lnLp);
         bounce(langBtn); langBtn.setOnClickListener(v -> toggleLanguage());
         top.addView(langBtn);
 
         badgeTxt = new TextView(this);
         badgeTxt.setText("Wi-Fi"); badgeTxt.setSingleLine(true); badgeTxt.setTextSize(10); badgeTxt.setTypeface(null, Typeface.BOLD);
-        badgeTxt.setTextColor(Color.parseColor("#0A4582")); badgeTxt.setBackground(bg(Color.parseColor("#E0F2FE"), 0, 0, 14));
-        badgeTxt.setPadding(dp(8), dp(4), dp(8), dp(4));
+        badgeTxt.setTextColor(Color.parseColor("#0F172A")); badgeTxt.setBackground(bg(Color.parseColor("#E0F2FE"), 0, 0, 14));
+        badgeTxt.setPadding(dp(9), dp(4), dp(9), dp(4));
+        badgeTxt.setOnClickListener(v -> switchTab(3));
         top.addView(badgeTxt);
         hdr.addView(top);
 
+        // Live Interactive Printer Pill right under title
         LinearLayout stRow = new LinearLayout(this);
         stRow.setOrientation(LinearLayout.HORIZONTAL);
         stRow.setGravity(Gravity.CENTER_VERTICAL);
-        stRow.setPadding(0, dp(8), 0, dp(10));
-        stRow.setOnClickListener(v -> openPrinterManagerDialog());
+        stRow.setBackground(makeRippleBg(Color.parseColor("#1FFFFFFF"), 0, 0, 14, Color.parseColor("#33FFFFFF")));
+        stRow.setPadding(dp(10), dp(6), dp(10), dp(6));
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stLp.setMargins(0, dp(8), 0, 0); stRow.setLayoutParams(stLp);
+        bounce(stRow);
+        stRow.setOnClickListener(v -> switchTab(3));
 
         statusDot = new View(this);
         statusDot.setBackground(bg(Color.parseColor("#4ADE80"), 0, 0, 6));
         LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(9), dp(9));
-        dotLp.setMargins(0, 0, dp(7), 0);
+        dotLp.setMargins(0, 0, dp(8), 0);
         statusDot.setLayoutParams(dotLp);
         stRow.addView(statusDot);
         startStatusDotPulse(statusDot);
 
         statusTxt = new TextView(this);
-        statusTxt.setText(printerName + " (" + printerIp + ") — Tap for Printers");
-        statusTxt.setTextSize(12); statusTxt.setTextColor(Color.parseColor("#E0F2FE"));
+        statusTxt.setText(printerName + " (" + printerIp + ")");
+        statusTxt.setSingleLine(true); statusTxt.setEllipsize(TextUtils.TruncateAt.END);
+        statusTxt.setTextSize(12); statusTxt.setTextColor(Color.parseColor("#F1F5F9"));
         statusTxt.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         stRow.addView(statusTxt);
+
+        TextView stChev = new TextView(this);
+        stChev.setText("›"); stChev.setTextSize(16); stChev.setTypeface(null, Typeface.BOLD); stChev.setTextColor(Color.parseColor("#BAE6FD"));
+        stRow.addView(stChev);
         hdr.addView(stRow);
+        outerRoot.addView(hdr);
 
-        LinearLayout mBar = new LinearLayout(this);
-        mBar.setBackground(bg(Color.parseColor("#07315A"), 0, 0, 14));
-        mBar.setPadding(dp(3), dp(3), dp(3), dp(3));
-        String[] modes = {"Wi-Fi", "Wi-Fi Direct", "USB OTG"};
-        for (int i = 0; i < 3; i++) {
-            final String m = modes[i];
-            Button b = new Button(this);
-            b.setText(m); b.setAllCaps(false); b.setSingleLine(true); b.setTextSize(12); b.setTypeface(null, Typeface.BOLD);
-            b.setStateListAnimator(null); b.setPadding(dp(2), 0, dp(2), 0); b.setMinHeight(0); b.setMinimumHeight(0);
-            b.setLayoutParams(new LinearLayout.LayoutParams(0, dp(36), 1f));
-            bounce(b); b.setOnClickListener(v -> setMode(m));
-            modeBtns[i] = b; mBar.addView(b);
-        }
-        hdr.addView(mBar);
-        rootBox.addView(hdr);
-        refreshModeUi();
+        // 2. TAB CONTAINER (4 Dedicated Screens with Smooth Slide + Fade Animations!)
+        tabContainer = new FrameLayout(this);
+        tabContainer.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        LinearLayout act = card();
-        LinearLayout r1 = new LinearLayout(this);
-        r1.addView(iconTile("Open File", 1, "#EFF6FF", "#1D4ED8", v -> { pickTarget = 0; picker.launch(new String[]{"application/pdf", "image/*"}); }));
-        gap(r1, 8);
-        r1.addView(iconTile("Printer Scan", 2, "#ECFEFF", "#0E7490", v -> openPrinterScannerDialog()));
-        act.addView(r1);
+        // ===================== TAB 0: HOME (PRINT & AUTO-SMART) =====================
+        ScrollView homeSv = new ScrollView(this);
+        homeSv.setVerticalScrollBarEnabled(false);
+        mainScroll = homeSv;
+        rootBox = new LinearLayout(this);
+        rootBox.setOrientation(LinearLayout.VERTICAL);
+        rootBox.setPadding(dp(14), dp(10), dp(14), dp(16));
+        homeSv.addView(rootBox);
+        tabViews[0] = homeSv;
+        tabContainer.addView(homeSv);
 
-        LinearLayout r2 = new LinearLayout(this); r2.setPadding(0, dp(8), 0, 0);
-        r2.addView(iconTile("Camera Scan", 3, "#F0FDF4", "#15803D", v -> launchCamera()));
-        gap(r2, 8);
-        r2.addView(iconTile("ID Card Auto", 4, "#FEF3C7", "#B45309", v -> idDialog()));
-        act.addView(r2);
+        // Silent Auto-Update Banner (hidden until a newer GitHub build is detected)
+        updateBannerBox = new LinearLayout(this);
+        updateBannerBox.setOrientation(LinearLayout.HORIZONTAL);
+        updateBannerBox.setGravity(Gravity.CENTER_VERTICAL);
+        updateBannerBox.setBackground(grad(Color.parseColor("#0F766E"), Color.parseColor("#0284C7"), 14));
+        updateBannerBox.setPadding(dp(12), dp(9), dp(10), dp(9));
+        LinearLayout.LayoutParams ubLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ubLp.setMargins(0, 0, 0, dp(8)); updateBannerBox.setLayoutParams(ubLp);
+        updateBannerBox.setVisibility(View.GONE);
+        updateBannerTxt = new TextView(this);
+        updateBannerTxt.setText("New Aman Print update available • Tap to install");
+        updateBannerTxt.setTextColor(Color.WHITE); updateBannerTxt.setTextSize(12); updateBannerTxt.setTypeface(null, Typeface.BOLD);
+        updateBannerTxt.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        updateBannerBox.addView(updateBannerTxt);
+        updateBannerBox.setOnClickListener(v -> {
+            if (!pendingUpdateUrl.isEmpty()) {
+                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(pendingUpdateUrl))); } catch (Exception ignored) {}
+            }
+        });
+        Button ubClose = makeSmallChip("✕", "#33FFFFFF", "#FFFFFF", v -> updateBannerBox.setVisibility(View.GONE));
+        updateBannerBox.addView(ubClose);
+        rootBox.addView(updateBannerBox);
 
-        LinearLayout r3 = new LinearLayout(this); r3.setPadding(0, dp(8), 0, 0);
-        r3.addView(iconTile("Passport Sheet", 5, "#FCE7F3", "#BE185D", v -> startPassportSheet()));
-        gap(r3, 8);
-        r3.addView(iconTile("Web & URL", 1, "#E0F2FE", "#0369A1", v -> openWebAndUrlPrintDialog()));
-        act.addView(r3);
-
-        LinearLayout r4 = new LinearLayout(this); r4.setPadding(0, dp(8), 0, 0);
-        r4.addView(iconTile("PDF & AI Tools", 9, "#EEF2FF", "#4338CA", v -> openPdfToolsDialog()));
-        gap(r4, 8);
-        r4.addView(iconTile("QR & Presets", 5, "#F0FDFA", "#0F766E", v -> openQrAndPresetsHub()));
-        act.addView(r4);
-
-        LinearLayout r5 = new LinearLayout(this); r5.setPadding(0, dp(8), 0, 0);
-        r5.addView(iconTile("Ink & Status", 6, "#F3E8FF", "#6D28D9", v -> openInkAndDashboard()));
-        gap(r5, 8);
-        r5.addView(iconTile("Check Update", 8, "#FFF7ED", "#C2410C", v -> checkAppUpdateFromGitHub()));
-        act.addView(r5);
+        // Quick 4-Circle Action Dock (Clean, Spacious, Zero Wall-of-Buttons!)
+        LinearLayout quickDockCard = card();
+        quickDockCard.setPadding(dp(10), dp(12), dp(10), dp(10));
+        LinearLayout dockRow = new LinearLayout(this);
+        dockRow.setOrientation(LinearLayout.HORIZONTAL);
+        dockRow.addView(makeQuickOrb(tr("Open File", "फ़ाइल खोलें"), 1, "#DBEAFE", "#1D4ED8", v -> { pickTarget = 0; picker.launch(new String[]{"application/pdf", "image/*"}); }));
+        dockRow.addView(makeQuickOrb(tr("Camera", "कैमरा स्कैन"), 3, "#DCFCE7", "#15803D", v -> launchCamera()));
+        dockRow.addView(makeQuickOrb(tr("Scan", "प्रिंटर स्कैन"), 2, "#CFFAFE", "#0E7490", v -> openPrinterScannerDialog()));
+        dockRow.addView(makeQuickOrb(tr("ID / Photo", "ID / पासपोर्ट"), 4, "#FEF3C7", "#B45309", v -> switchTab(2)));
+        quickDockCard.addView(dockRow);
 
         recentRowBox = new LinearLayout(this);
         recentRowBox.setOrientation(LinearLayout.HORIZONTAL);
         recentRowBox.setPadding(0, dp(8), 0, 0);
-        act.addView(recentRowBox);
-        rootBox.addView(act);
+        quickDockCard.addView(recentRowBox);
+        rootBox.addView(quickDockCard);
 
-        // Preview Card with Zoom Inspect + Clear/New + All Pages
+        // Preview Stage Card
         LinearLayout pCard = card();
         LinearLayout pTop = new LinearLayout(this); pTop.setGravity(Gravity.CENTER_VERTICAL);
         pageTxt = new TextView(this);
-        pageTxt.setText("फाइल चुनें या प्रिंटर से स्कैन करें");
+        pageTxt.setText(tr("Tap below to open a file or scan", "फ़ाइल चुनने या स्कैन करने के लिए टैप करें"));
         pageTxt.setTextSize(13); pageTxt.setTypeface(null, Typeface.BOLD); pageTxt.setTextColor(Color.parseColor("#0F172A"));
         pageTxt.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         pTop.addView(pageTxt);
 
         zoomPreviewBtn = makeSmallChip("Zoom", "#E0F2FE", "#0F5A9C", v -> openZoomInspector(curPage));
-        zoomPreviewBtn.setVisibility(View.GONE);
-        pTop.addView(zoomPreviewBtn);
+        zoomPreviewBtn.setVisibility(View.GONE); pTop.addView(zoomPreviewBtn);
 
         allPagesBtn = makeSmallChip("Pages", "#EFF6FF", "#1D4ED8", v -> openAllPagesListDialog());
-        allPagesBtn.setVisibility(View.GONE);
-        pTop.addView(allPagesBtn);
+        allPagesBtn.setVisibility(View.GONE); pTop.addView(allPagesBtn);
 
         batchScanBtn = makeSmallChip("Scan (0)", "#CCFBF1", "#0F766E", v -> openScanBatchDialog());
-        batchScanBtn.setVisibility(View.GONE);
-        pTop.addView(batchScanBtn);
+        batchScanBtn.setVisibility(View.GONE); pTop.addView(batchScanBtn);
 
         clearDocBtn = makeSmallChip("Clear", "#FEE2E2", "#991B1B", v -> clearWorkspaceForNewPrint());
-        clearDocBtn.setVisibility(View.GONE);
-        pTop.addView(clearDocBtn);
+        clearDocBtn.setVisibility(View.GONE); pTop.addView(clearDocBtn);
         pCard.addView(pTop);
 
         previewImg = new ImageView(this);
-        previewImg.setMinimumHeight(dp(210)); previewImg.setMaxHeight(dp(300)); previewImg.setAdjustViewBounds(true);
-        previewImg.setBackground(bg(Color.parseColor("#F8FAFC"), Color.parseColor("#CBD5E1"), dp(1), 12));
+        previewImg.setMinimumHeight(dp(195)); previewImg.setMaxHeight(dp(285)); previewImg.setAdjustViewBounds(true);
+        previewImg.setBackground(bg(Color.parseColor("#F8FAFF"), Color.parseColor("#CBD5E1"), dp(1), 16));
         LinearLayout.LayoutParams pvLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         pvLp.setMargins(0, dp(8), 0, 0); previewImg.setLayoutParams(pvLp);
-        previewImg.setPadding(dp(8), dp(8), dp(8), dp(8));
+        previewImg.setPadding(dp(6), dp(6), dp(6), dp(6));
+        bounce(previewImg);
         previewImg.setOnClickListener(v -> {
             if (rawBmp == null && pdfRen == null) { pickTarget = 0; picker.launch(new String[]{"application/pdf", "image/*"}); }
             else openZoomInspector(curPage);
@@ -1083,120 +1119,49 @@ public class MainActivity extends AppCompatActivity {
         thumbScroll.addView(thumbStripBox);
         pCard.addView(thumbScroll);
 
-        idToolsRow1 = new LinearLayout(this);
-        idToolsRow1.setOrientation(LinearLayout.HORIZONTAL);
-        idToolsRow1.setPadding(0, dp(8), 0, 0);
-        idToolsRow1.setVisibility(View.GONE);
+        idToolsRow1 = new LinearLayout(this); idToolsRow1.setOrientation(LinearLayout.HORIZONTAL); idToolsRow1.setPadding(0, dp(8), 0, 0); idToolsRow1.setVisibility(View.GONE);
         idToolsRow1.addView(cleanBtn("Side-by-Side (CKYC)", "#FEF3C7", "#92400E", v -> applyIdSplitPreset(0)));
         gap(idToolsRow1, 8);
         idToolsRow1.addView(cleanBtn("e-Aadhaar / e-PAN", "#E0F2FE", "#075985", v -> applyIdSplitPreset(1)));
         pCard.addView(idToolsRow1);
 
-        idToolsRow2 = new LinearLayout(this);
-        idToolsRow2.setOrientation(LinearLayout.HORIZONTAL);
-        idToolsRow2.setPadding(0, dp(6), 0, 0);
-        idToolsRow2.setVisibility(View.GONE);
+        idToolsRow2 = new LinearLayout(this); idToolsRow2.setOrientation(LinearLayout.HORIZONTAL); idToolsRow2.setPadding(0, dp(6), 0, 0); idToolsRow2.setVisibility(View.GONE);
         idToolsRow2.addView(cleanBtn("Swap F/B", "#F1F5F9", "#334155", v -> { Bitmap t = idFront; idFront = idBack; idBack = t; buildIdSheet(); }));
         gap(idToolsRow2, 6);
-        idToolsRow2.addView(cleanBtn("Mask ID", "#FCE7F3", "#9D174D", v -> { maskIdDigits = !maskIdDigits; buildIdSheet(); Toast.makeText(this, maskIdDigits ? "ID Digits Masked" : "Mask Removed", Toast.LENGTH_SHORT).show(); }));
+        idToolsRow2.addView(cleanBtn("Mask ID", "#FCE7F3", "#9D174D", v -> { maskIdDigits = !maskIdDigits; buildIdSheet(); showCoolToast(maskIdDigits ? "ID Digits Masked" : "Mask Removed"); }));
         gap(idToolsRow2, 6);
         idToolsRow2.addView(cleanBtn("Crop / +2nd", "#DCFCE7", "#166534", v -> openIdAdjustMenu()));
         pCard.addView(idToolsRow2);
 
         LinearLayout saveRow = new LinearLayout(this); saveRow.setPadding(0, dp(8), 0, 0);
-        saveRow.addView(iconTile("Save JPG", 8, "#DCFCE7", "#166534", v -> saveCurrentAsJpg()));
+        saveRow.addView(iconTile(tr("Save JPG", "JPG सेव"), 8, "#DCFCE7", "#166534", v -> saveCurrentAsJpg()));
         gap(saveRow, 8);
-        saveRow.addView(iconTile("Save PDF", 8, "#DBEAFE", "#1E40AF", v -> saveCurrentAsPdf()));
+        saveRow.addView(iconTile(tr("Save PDF", "PDF सेव"), 8, "#DBEAFE", "#1E40AF", v -> saveCurrentAsPdf()));
         pCard.addView(saveRow);
         rootBox.addView(pCard);
 
-        // Photo & Page Studio Editor
-        LinearLayout editCard = card();
-        editToggleTxt = new TextView(this);
-        editToggleTxt.setText("Photo & Page Editor (Light, Tone, BG Change)  +");
-        editToggleTxt.setTextSize(14); editToggleTxt.setTypeface(null, Typeface.BOLD); editToggleTxt.setTextColor(Color.parseColor("#0F5A9C"));
-        editToggleTxt.setCompoundDrawablesWithIntrinsicBounds(makeVectorIcon(9, Color.parseColor("#0F5A9C")), null, null, null);
-        editToggleTxt.setCompoundDrawablePadding(dp(8));
-        editCard.addView(editToggleTxt);
+        // SMART AUTO-SUGGESTION CARD (Pops in automatically based on loaded file type!)
+        smartAutoCard = card();
+        smartAutoCard.setVisibility(View.GONE);
+        smartAutoTitle = new TextView(this);
+        smartAutoTitle.setText("Auto-Smart Actions");
+        smartAutoTitle.setTextSize(13); smartAutoTitle.setTypeface(null, Typeface.BOLD); smartAutoTitle.setTextColor(Color.parseColor("#2563EB"));
+        smartAutoTitle.setPadding(0, 0, 0, dp(8));
+        smartAutoCard.addView(smartAutoTitle);
+        HorizontalScrollView smartScroll = new HorizontalScrollView(this);
+        smartScroll.setHorizontalScrollBarEnabled(false);
+        smartAutoStrip = new LinearLayout(this);
+        smartAutoStrip.setOrientation(LinearLayout.HORIZONTAL);
+        smartScroll.addView(smartAutoStrip);
+        smartAutoCard.addView(smartScroll);
+        rootBox.addView(smartAutoCard);
 
-        editorBox = new LinearLayout(this);
-        editorBox.setOrientation(LinearLayout.VERTICAL);
-        editorBox.setVisibility(View.GONE);
-        editorBox.setPadding(0, dp(8), 0, 0);
-
-        editToggleTxt.setOnClickListener(v -> {
-            TransitionManager.beginDelayedTransition(rootBox, new AutoTransition().setDuration(180));
-            editorOpen = !editorOpen;
-            editorBox.setVisibility(editorOpen ? View.VISIBLE : View.GONE);
-            editToggleTxt.setText(editorOpen ? "Photo & Page Editor (Hide)  -" : "Photo & Page Editor (Light, Tone, BG Change)  +");
-        });
-
-        editorBox.addView(lbl("Background Remove / Change (works best on plain backgrounds):"));
-        String[] bgNames = {"Original", "White Paper", "Studio White", "Blue BG", "Red BG", "Gray BG"};
-        LinearLayout bgBar = new LinearLayout(this);
-        LinearLayout bgBar2 = new LinearLayout(this); bgBar2.setPadding(0, dp(4), 0, 0);
-        for (int i = 0; i < 6; i++) {
-            final int idx = i;
-            Button bb = new Button(this);
-            bb.setText(bgNames[i]); bb.setAllCaps(false); bb.setSingleLine(true); bb.setTextSize(11); bb.setTypeface(null, Typeface.BOLD);
-            bb.setPadding(dp(4), 0, dp(4), 0); bb.setMinHeight(0); bb.setMinimumHeight(0);
-            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(34), 1f);
-            if (i % 3 != 2) blp.setMargins(0, 0, dp(4), 0);
-            bb.setLayoutParams(blp);
-            bb.setOnClickListener(v -> { bgCleanMode = idx; refreshBgBtnsUi(); applyEditsToPreview(); });
-            bgBtns[i] = bb;
-            if (i < 3) bgBar.addView(bb); else bgBar2.addView(bb);
-        }
-        editorBox.addView(bgBar);
-        editorBox.addView(bgBar2);
-        refreshBgBtnsUi();
-
-        sbBright = addEditorSlider(editorBox, "Lighting / Brightness", 200, 100, val -> { editBright = val - 100; applyEditsToPreview(); });
-        sbContrast = addEditorSlider(editorBox, "Dark / Light Contrast", 150, 50, val -> { editContrast = val + 50; applyEditsToPreview(); });
-        sbSat = addEditorSlider(editorBox, "Color / Saturation", 200, 100, val -> { editSat = val; applyEditsToPreview(); });
-        sbWarmth = addEditorSlider(editorBox, "Color Tone (Cool <-> Warm)", 100, 50, val -> { editWarmth = val - 50; applyEditsToPreview(); });
-        sbBgTol = addEditorSlider(editorBox, "Background Remove Strength (raise if old background remains)", 180, 72, val -> { bgTol = val + 20; applyEditsToPreview(); });
-
-        LinearLayout edActRow = new LinearLayout(this); edActRow.setPadding(0, dp(8), 0, 0);
-        edActRow.addView(cleanBtn("Rotate 90°", "#EFF6FF", "#1D4ED8", v -> { rotationDeg = (rotationDeg + 90) % 360; applyEditsToPreview(); }));
-        gap(edActRow, 6);
-        edActRow.addView(cleanBtn("Shadow Fix", "#FEF3C7", "#92400E", v -> {
-            shadowFixOn = !shadowFixOn;
-            Toast.makeText(this, shadowFixOn ? "Shadow Remove ON" : "Shadow Remove OFF", Toast.LENGTH_SHORT).show();
-            applyEditsToPreview();
-        }));
-        gap(edActRow, 6);
-        edActRow.addView(cleanBtn("Auto Enhance", "#DCFCE7", "#166534", v -> {
-            editBright = 12; editContrast = 125; editSat = 115; bgCleanMode = 1; shadowFixOn = true;
-            sbBright.setProgress(112); sbContrast.setProgress(75); sbSat.setProgress(115); refreshBgBtnsUi(); applyEditsToPreview();
-        }));
-        editorBox.addView(edActRow);
-
-        LinearLayout edActRow2 = new LinearLayout(this); edActRow2.setPadding(0, dp(6), 0, 0);
-        edActRow2.addView(cleanBtn("Free Crop", "#E0F2FE", "#075985", v -> openFreeCropDialog()));
-        gap(edActRow2, 6);
-        edActRow2.addView(cleanBtn("KB Compress", "#F3E8FF", "#6D28D9", v -> openPhotoKbCompressDialog()));
-        gap(edActRow2, 6);
-        edActRow2.addView(cleanBtn("Sign / Text", "#ECFDF5", "#047857", v -> openSignAndTextDialog()));
-        gap(edActRow2, 6);
-        edActRow2.addView(cleanBtn("Reset", "#FEE2E2", "#991B1B", v -> { resetEditsOnly(); applyEditsToPreview(); }));
-        editorBox.addView(edActRow2);
-
-        LinearLayout edActRow3 = new LinearLayout(this); edActRow3.setPadding(0, dp(6), 0, 0);
-        edActRow3.addView(cleanBtn("AI BG Cutout (ML Kit)", "#EDE9FE", "#5B21B6", v -> openAiBackgroundCutoutDialog()));
-        gap(edActRow3, 6);
-        edActRow3.addView(cleanBtn("AI OCR (Hindi/EN)", "#FEF3C7", "#92400E", v -> openAiOcrDialog()));
-        editorBox.addView(edActRow3);
-
-        editCard.addView(editorBox);
-        rootBox.addView(editCard);
-
-        // Quick Presets, Color, Copies, Duplex & Orientation Card
+        // Compact Print Controls Card
         LinearLayout quickCard = card();
-        quickCard.addView(secTitle("Quick Presets & Print Controls"));
+        quickCard.addView(secTitle(tr("Print Setup", "प्रिंट सेटअप")));
 
         LinearLayout preBar = new LinearLayout(this);
-        preBar.setBackground(bg(Color.parseColor("#F1F5F9"), Color.parseColor("#CBD5E1"), dp(1), 12));
+        preBar.setBackground(bg(Color.parseColor("#F1F5F9"), Color.parseColor("#CBD5E1"), dp(1), 14));
         preBar.setPadding(dp(3), dp(3), dp(3), dp(3));
         String[] preNames = {"Document", "Photo", "ID Card"};
         for (int i = 0; i < 3; i++) {
@@ -1204,16 +1169,16 @@ public class MainActivity extends AppCompatActivity {
             Button pb = new Button(this);
             pb.setText(preNames[i]); pb.setAllCaps(false); pb.setSingleLine(true); pb.setTextSize(12); pb.setTypeface(null, Typeface.BOLD);
             pb.setStateListAnimator(null); pb.setPadding(dp(4), 0, dp(4), 0); pb.setMinHeight(0); pb.setMinimumHeight(0);
-            pb.setLayoutParams(new LinearLayout.LayoutParams(0, dp(38), 1f));
+            pb.setLayoutParams(new LinearLayout.LayoutParams(0, dp(36), 1f));
             bounce(pb); pb.setOnClickListener(v -> applyPreset(idx));
             presetBtns[i] = pb; preBar.addView(pb);
         }
         quickCard.addView(preBar);
         refreshPresetUi();
 
-        quickCard.addView(lbl("Color Mode:"));
+        quickCard.addView(lbl(tr("Color Mode:", "रंग मोड:")));
         LinearLayout cBar = new LinearLayout(this);
-        cBar.setBackground(bg(Color.parseColor("#F1F5F9"), Color.parseColor("#CBD5E1"), dp(1), 12));
+        cBar.setBackground(bg(Color.parseColor("#F1F5F9"), Color.parseColor("#CBD5E1"), dp(1), 14));
         cBar.setPadding(dp(3), dp(3), dp(3), dp(3));
         String[] cNames = {"Full Color", "B&W", "Sharp B&W"};
         for (int i = 0; i < 3; i++) {
@@ -1221,15 +1186,14 @@ public class MainActivity extends AppCompatActivity {
             Button cb = new Button(this);
             cb.setText(cNames[i]); cb.setAllCaps(false); cb.setSingleLine(true); cb.setTextSize(12); cb.setTypeface(null, Typeface.BOLD);
             cb.setStateListAnimator(null); cb.setPadding(dp(2), 0, dp(2), 0); cb.setMinHeight(0); cb.setMinimumHeight(0);
-            cb.setLayoutParams(new LinearLayout.LayoutParams(0, dp(38), 1f));
+            cb.setLayoutParams(new LinearLayout.LayoutParams(0, dp(36), 1f));
             bounce(cb); cb.setOnClickListener(v -> setColor(idx));
             colorBtns[i] = cb; cBar.addView(cb);
         }
         quickCard.addView(cBar);
         refreshColorUi();
 
-        // Duplex Right in Quick Controls (with explicit Front All & Back All options!)
-        quickCard.addView(lbl("Double-Sided / Duplex Mode:"));
+        quickCard.addView(lbl(tr("Double-Sided / Duplex:", "दोनों तरफ (Duplex):")));
         duplexSp = spin(new String[]{
                 "One side only (Single)",
                 "Front Pages Only — All Odd (1, 3, 5...)",
@@ -1240,33 +1204,35 @@ public class MainActivity extends AppCompatActivity {
         quickCard.addView(duplexSp);
 
         LinearLayout cpRow = new LinearLayout(this); cpRow.setPadding(0, dp(10), 0, 0); cpRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView cpLbl = new TextView(this); cpLbl.setText("Copies:"); cpLbl.setTextSize(13); cpLbl.setTypeface(null, Typeface.BOLD); cpLbl.setTextColor(Color.parseColor("#334155"));
+        TextView cpLbl = new TextView(this); cpLbl.setText(tr("Copies:", "कॉपी:")); cpLbl.setTextSize(13); cpLbl.setTypeface(null, Typeface.BOLD); cpLbl.setTextColor(Color.parseColor("#334155"));
         cpRow.addView(cpLbl); gap(cpRow, 8);
 
         Button minusBtn = new Button(this); minusBtn.setText("-"); minusBtn.setTextSize(16); minusBtn.setTypeface(null, Typeface.BOLD);
-        minusBtn.setBackground(bg(Color.parseColor("#E2E8F0"), 0, 0, 8)); minusBtn.setPadding(0, 0, 0, 0);
+        minusBtn.setBackground(makeRippleBg(Color.parseColor("#E2E8F0"), 0, 0, 10, Color.parseColor("#22000000"))); minusBtn.setPadding(0, 0, 0, 0);
         minusBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(36), dp(36)));
+        bounce(minusBtn);
         minusBtn.setOnClickListener(v -> { if (copyCount > 1) { copyCount--; copyValTxt.setText(String.valueOf(copyCount)); updateEstBadge(); } });
         cpRow.addView(minusBtn);
 
         copyValTxt = new TextView(this); copyValTxt.setText("1"); copyValTxt.setGravity(Gravity.CENTER);
         copyValTxt.setTextSize(15); copyValTxt.setTypeface(null, Typeface.BOLD); copyValTxt.setTextColor(Color.parseColor("#0F172A"));
-        copyValTxt.setLayoutParams(new LinearLayout.LayoutParams(dp(36), dp(36)));
+        copyValTxt.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(36)));
         cpRow.addView(copyValTxt);
 
         Button plusBtn = new Button(this); plusBtn.setText("+"); plusBtn.setTextSize(16); plusBtn.setTypeface(null, Typeface.BOLD);
-        plusBtn.setBackground(bg(Color.parseColor("#E2E8F0"), 0, 0, 8)); plusBtn.setPadding(0, 0, 0, 0);
+        plusBtn.setBackground(makeRippleBg(Color.parseColor("#E2E8F0"), 0, 0, 10, Color.parseColor("#22000000"))); plusBtn.setPadding(0, 0, 0, 0);
         plusBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(36), dp(36)));
+        bounce(plusBtn);
         plusBtn.setOnClickListener(v -> { if (copyCount < 50) { copyCount++; copyValTxt.setText(String.valueOf(copyCount)); updateEstBadge(); } });
         cpRow.addView(plusBtn);
 
-        gap(cpRow, 12);
+        gap(cpRow, 10);
         pageRangeEdit = new EditText(this);
         pageRangeEdit.setHint("Pages: All or 1-5");
         pageRangeEdit.setSingleLine(true); pageRangeEdit.setTextSize(13); pageRangeEdit.setTextColor(Color.parseColor("#0F172A"));
         pageRangeEdit.setBackground(bg(Color.parseColor("#F8FAFC"), Color.parseColor("#CBD5E1"), dp(1), 10));
         pageRangeEdit.setPadding(dp(10), dp(8), dp(10), dp(8));
-        pageRangeEdit.setLayoutParams(new LinearLayout.LayoutParams(0, dp(40), 1f));
+        pageRangeEdit.setLayoutParams(new LinearLayout.LayoutParams(0, dp(38), 1f));
         cpRow.addView(pageRangeEdit);
         quickCard.addView(cpRow);
 
@@ -1280,6 +1246,7 @@ public class MainActivity extends AppCompatActivity {
             LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(0, dp(36), 1f);
             if (i == 0) olp.setMargins(0, 0, dp(6), 0);
             ob.setLayoutParams(olp);
+            bounce(ob);
             ob.setOnClickListener(v -> { orientationMode = idx; refreshOrientUi(); });
             orientBtns[i] = ob; oriRow.addView(ob);
         }
@@ -1303,8 +1270,8 @@ public class MainActivity extends AppCompatActivity {
         // Collapsible Advanced Settings Card
         LinearLayout advCard = card();
         advToggleTxt = new TextView(this);
-        advToggleTxt.setText("Advanced Settings (Paper, Margins, 2-in-1)  +");
-        advToggleTxt.setTextSize(14); advToggleTxt.setTypeface(null, Typeface.BOLD); advToggleTxt.setTextColor(Color.parseColor("#0F5A9C"));
+        advToggleTxt.setText(tr("Paper, Margins & 2-in-1 / Booklet  +", "पेपर, मार्जिन और 2-in-1 सेटिंग्स  +"));
+        advToggleTxt.setTextSize(14); advToggleTxt.setTypeface(null, Typeface.BOLD); advToggleTxt.setTextColor(Color.parseColor("#2563EB"));
         advCard.addView(advToggleTxt);
 
         advContentBox = new LinearLayout(this);
@@ -1313,10 +1280,10 @@ public class MainActivity extends AppCompatActivity {
         advContentBox.setPadding(0, dp(8), 0, 0);
 
         advToggleTxt.setOnClickListener(v -> {
-            TransitionManager.beginDelayedTransition(rootBox, new AutoTransition().setDuration(180));
+            TransitionManager.beginDelayedTransition(rootBox, new AutoTransition().setDuration(200));
             advancedOpen = !advancedOpen;
             advContentBox.setVisibility(advancedOpen ? View.VISIBLE : View.GONE);
-            advToggleTxt.setText(advancedOpen ? "Advanced Settings (Hide)  -" : "Advanced Settings (Paper, Margins, 2-in-1)  +");
+            advToggleTxt.setText(advancedOpen ? "Paper, Margins & 2-in-1 (Hide)  -" : "Paper, Margins & 2-in-1 / Booklet  +");
         });
 
         advContentBox.addView(lbl("Paper Size:"));
@@ -1348,11 +1315,11 @@ public class MainActivity extends AppCompatActivity {
         advContentBox.addView(multiSp);
 
         collateCheck = new CheckBox(this);
-        collateCheck.setText("Collate copies (1-2-3, 1-2-3 | Uncheck for 1-1, 2-2)");
+        collateCheck.setText("Collate copies (1-2-3, 1-2-3)");
         collateCheck.setChecked(collateCopies);
         collateCheck.setTextColor(Color.parseColor("#0F172A")); collateCheck.setTextSize(13);
         collateCheck.setPadding(dp(4), dp(8), dp(4), dp(2));
-        collateCheck.setButtonTintList(ColorStateList.valueOf(Color.parseColor("#0F5A9C")));
+        collateCheck.setButtonTintList(ColorStateList.valueOf(Color.parseColor("#2563EB")));
         collateCheck.setOnCheckedChangeListener((b, chk) -> collateCopies = chk);
         advContentBox.addView(collateCheck);
 
@@ -1360,12 +1327,738 @@ public class MainActivity extends AppCompatActivity {
         revCheck.setText("Print in reverse order (Last page first)");
         revCheck.setTextColor(Color.parseColor("#0F172A")); revCheck.setTextSize(13);
         revCheck.setPadding(dp(4), dp(6), dp(4), dp(4));
-        revCheck.setButtonTintList(ColorStateList.valueOf(Color.parseColor("#0F5A9C")));
+        revCheck.setButtonTintList(ColorStateList.valueOf(Color.parseColor("#2563EB")));
         advContentBox.addView(revCheck);
 
         advCard.addView(advContentBox);
         rootBox.addView(advCard);
-        setContentView(outerRoot);
+
+        // ===================== TAB 1: STUDIO (LIVE PHOTO & AI EDITOR) =====================
+        ScrollView studioSv = new ScrollView(this);
+        studioSv.setVerticalScrollBarEnabled(false);
+        studioSv.setVisibility(View.GONE);
+        LinearLayout studioRoot = new LinearLayout(this);
+        studioRoot.setOrientation(LinearLayout.VERTICAL);
+        studioRoot.setPadding(dp(14), dp(10), dp(14), dp(16));
+        studioSv.addView(studioRoot);
+        tabViews[1] = studioSv;
+        tabContainer.addView(studioSv);
+
+        LinearLayout stPrevCard = card();
+        LinearLayout stTop = new LinearLayout(this); stTop.setGravity(Gravity.CENTER_VERTICAL);
+        editToggleTxt = new TextView(this);
+        editToggleTxt.setText(tr("Live AI & Photo Studio", "लाइव AI और फ़ोटो स्टूडियो"));
+        editToggleTxt.setTextSize(14); editToggleTxt.setTypeface(null, Typeface.BOLD); editToggleTxt.setTextColor(Color.parseColor("#2563EB"));
+        editToggleTxt.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        stTop.addView(editToggleTxt);
+        stTop.addView(makeSmallChip("Zoom", "#E0F2FE", "#0F5A9C", v -> openZoomInspector(curPage)));
+        stTop.addView(makeSmallChip("Reset", "#FEE2E2", "#991B1B", v -> { resetEditsOnly(); applyEditsToPreview(); showCoolToast("Edits reset"); }));
+        stPrevCard.addView(stTop);
+
+        studioPreviewImg = new ImageView(this);
+        studioPreviewImg.setMinimumHeight(dp(185)); studioPreviewImg.setMaxHeight(dp(260)); studioPreviewImg.setAdjustViewBounds(true);
+        studioPreviewImg.setBackground(bg(Color.parseColor("#F8FAFF"), Color.parseColor("#CBD5E1"), dp(1), 16));
+        LinearLayout.LayoutParams spvLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        spvLp.setMargins(0, dp(8), 0, dp(8)); studioPreviewImg.setLayoutParams(spvLp);
+        studioPreviewImg.setPadding(dp(6), dp(6), dp(6), dp(6));
+        studioPreviewImg.setOnClickListener(v -> {
+            if (rawBmp == null && pdfRen == null) { pickTarget = 0; picker.launch(new String[]{"application/pdf", "image/*"}); }
+            else openZoomInspector(curPage);
+        });
+        stPrevCard.addView(studioPreviewImg);
+
+        // Horizontal Visual Magic Pills inside Studio
+        HorizontalScrollView magicScroll = new HorizontalScrollView(this);
+        magicScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout magicStrip = new LinearLayout(this); magicStrip.setOrientation(LinearLayout.HORIZONTAL);
+        magicStrip.addView(makeMagicPill("AI BG Cutout", "#EDE9FE", "#5B21B6", v -> openAiBackgroundCutoutDialog()));
+        magicStrip.addView(makeMagicPill("Auto Enhance", "#DCFCE7", "#166534", v -> {
+            editBright = 12; editContrast = 125; editSat = 115; bgCleanMode = 1; shadowFixOn = true;
+            sbBright.setProgress(112); sbContrast.setProgress(75); sbSat.setProgress(115); refreshBgBtnsUi(); applyEditsToPreview();
+            showCoolToast("Auto Enhance applied!");
+        }));
+        magicStrip.addView(makeMagicPill("AI OCR Text", "#FEF3C7", "#92400E", v -> openAiOcrDialog()));
+        magicStrip.addView(makeMagicPill("Shadow Fix", "#FFEDD5", "#9A3412", v -> {
+            shadowFixOn = !shadowFixOn; applyEditsToPreview();
+            showCoolToast(shadowFixOn ? "Shadow Fix ON" : "Shadow Fix OFF");
+        }));
+        magicStrip.addView(makeMagicPill("Rotate 90°", "#DBEAFE", "#1D4ED8", v -> { rotationDeg = (rotationDeg + 90) % 360; applyEditsToPreview(); }));
+        magicStrip.addView(makeMagicPill("Free Crop", "#E0F2FE", "#075985", v -> openFreeCropDialog()));
+        magicStrip.addView(makeMagicPill("Sign / Text", "#ECFDF5", "#047857", v -> openSignAndTextDialog()));
+        magicStrip.addView(makeMagicPill("Watermark", "#F3E8FF", "#6D28D9", v -> openWatermarkDialog()));
+        magicStrip.addView(makeMagicPill("KB Shrink", "#FCE7F3", "#9D174D", v -> openPhotoKbCompressDialog()));
+        magicScroll.addView(magicStrip);
+        stPrevCard.addView(magicScroll);
+        studioRoot.addView(stPrevCard);
+
+        // Background & Sliders Studio Card
+        LinearLayout editCard = card();
+        editorBox = new LinearLayout(this);
+        editorBox.setOrientation(LinearLayout.VERTICAL);
+        editorBox.addView(secTitle("Background & Color Controls"));
+
+        String[] bgNames = {"Original", "White Paper", "Studio White", "Blue BG", "Red BG", "Gray BG"};
+        LinearLayout bgBar = new LinearLayout(this);
+        LinearLayout bgBar2 = new LinearLayout(this); bgBar2.setPadding(0, dp(6), 0, 0);
+        for (int i = 0; i < 6; i++) {
+            final int idx = i;
+            Button bb = new Button(this);
+            bb.setText(bgNames[i]); bb.setAllCaps(false); bb.setSingleLine(true); bb.setTextSize(11); bb.setTypeface(null, Typeface.BOLD);
+            bb.setPadding(dp(4), 0, dp(4), 0); bb.setMinHeight(0); bb.setMinimumHeight(0);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(36), 1f);
+            if (i % 3 != 2) blp.setMargins(0, 0, dp(5), 0);
+            bb.setLayoutParams(blp);
+            bounce(bb);
+            bb.setOnClickListener(v -> { bgCleanMode = idx; refreshBgBtnsUi(); applyEditsToPreview(); });
+            bgBtns[i] = bb;
+            if (i < 3) bgBar.addView(bb); else bgBar2.addView(bb);
+        }
+        editorBox.addView(bgBar);
+        editorBox.addView(bgBar2);
+        refreshBgBtnsUi();
+
+        sbBright = addEditorSlider(editorBox, "Brightness", 200, 100, val -> { editBright = val - 100; applyEditsToPreview(); });
+        sbContrast = addEditorSlider(editorBox, "Contrast", 150, 50, val -> { editContrast = val + 50; applyEditsToPreview(); });
+        sbSat = addEditorSlider(editorBox, "Color / Saturation", 200, 100, val -> { editSat = val; applyEditsToPreview(); });
+        sbWarmth = addEditorSlider(editorBox, "Warmth (Cool <-> Warm)", 100, 50, val -> { editWarmth = val - 50; applyEditsToPreview(); });
+        sbBgTol = addEditorSlider(editorBox, "BG Remove Strength", 180, 72, val -> { bgTol = val + 20; applyEditsToPreview(); });
+
+        editCard.addView(editorBox);
+        studioRoot.addView(editCard);
+
+        // ===================== TAB 2: TOOLS (VISUAL CARD HUB — ZERO TEXT MENUS!) =====================
+        ScrollView toolsSv = new ScrollView(this);
+        toolsSv.setVerticalScrollBarEnabled(false);
+        toolsSv.setVisibility(View.GONE);
+        LinearLayout toolsRoot = new LinearLayout(this);
+        toolsRoot.setOrientation(LinearLayout.VERTICAL);
+        toolsRoot.setPadding(dp(14), dp(10), dp(14), dp(18));
+        toolsSv.addView(toolsRoot);
+        tabViews[2] = toolsSv;
+        tabContainer.addView(toolsSv);
+
+        toolsRoot.addView(makeSectionHeading("ID & Photo Studio"));
+        toolsRoot.addView(makeToolPair(
+                makeToolCard("ID Card Auto", "Front + Back on 1 sheet", 4, "#FEF3C7", "#B45309", v -> idDialog()),
+                makeToolCard("Passport Sheet", "1 to 30 photos on A4 / 4x6", 5, "#FCE7F3", "#BE185D", v -> {
+                    if (rawBmp != null && pdfRen == null) openPassportCustomDialog(rawBmp);
+                    else startPassportSheet();
+                })
+        ));
+        toolsRoot.addView(makeToolPair(
+                makeToolCard("AI BG Cutout", "ML Kit person cutout", 9, "#EDE9FE", "#6D28D9", v -> {
+                    if (rawBmp == null) { showCoolToast("Select a photo first, then tap AI BG Cutout!"); pickTarget = 0; picker.launch(new String[]{"image/*"}); }
+                    else openAiBackgroundCutoutDialog();
+                }),
+                makeToolCard("Photo KB Shrink", "Under 50 / 100 / 200 KB", 8, "#DCFCE7", "#15803D", v -> openPhotoKbCompressDialog())
+        ));
+
+        toolsRoot.addView(makeSectionHeading("PDF Power Tools"));
+        toolsRoot.addView(makeToolPair(
+                makeToolCard("Unlock PDF", "Open & remove password", 1, "#FEE2E2", "#B91C1C", v -> { unlockedPdfPickMode = 1; picker.launch(new String[]{"application/pdf"}); }),
+                makeToolCard("Photos to PDF", "Combine images into PDF", 5, "#DBEAFE", "#1D4ED8", v -> { multiPickMode = 1; multiPicker.launch(new String[]{"image/*"}); })
+        ));
+        toolsRoot.addView(makeToolPair(
+                makeToolCard("Merge PDFs", "Join 2 or more PDFs", 1, "#E0E7FF", "#4338CA", v -> { multiPickMode = 2; multiPicker.launch(new String[]{"application/pdf"}); }),
+                makeToolCard("Compress PDF", "Shrink for form upload", 8, "#CCFBF1", "#0F766E", v -> openCompressPdfDialog())
+        ));
+        toolsRoot.addView(makeToolPair(
+                makeToolCard("PDF to JPG", "Export pages to Gallery", 3, "#FEF9C3", "#A16207", v -> exportPdfPagesAsJpgs()),
+                makeToolCard("Page Manager", "Cut, Copy, Delete, Reorder", 9, "#F3E8FF", "#7E22CE", v -> {
+                    if (pdfRen == null) showCoolToast("Open a PDF first to manage pages!");
+                    else openAllPagesListDialog();
+                })
+        ));
+
+        toolsRoot.addView(makeSectionHeading("AI, Web & Printable QR"));
+        toolsRoot.addView(makeToolPair(
+                makeToolCard("AI OCR Scanner", "Read Hindi & English text", 1, "#FFEDD5", "#C2410C", v -> openAiOcrDialog()),
+                makeToolCard("Web & Admit Card", "Browse & capture to print", 2, "#E0F2FE", "#0369A1", v -> openInAppWebBrowserPrint("https://www.google.com"))
+        ));
+        toolsRoot.addView(makeToolPair(
+                makeToolCard("Download URL", "Print direct PDF/JPG link", 8, "#ECFEFF", "#0E7490", v -> openDirectUrlDownloadDialog()),
+                makeToolCard("UPI QR Poster", "300 DPI Scan & Pay sheet", 5, "#DCFCE7", "#166534", v -> openUpiQrDialog())
+        ));
+        toolsRoot.addView(makeToolPair(
+                makeToolCard("Wi-Fi QR Card", "Guests scan to join Wi-Fi", 5, "#DBEAFE", "#1E40AF", v -> openWifiQrDialog()),
+                makeToolCard("Custom QR", "Website or text QR poster", 5, "#F3E8FF", "#6D28D9", v -> openCustomQrDialog())
+        ));
+        toolsRoot.addView(makeToolPair(
+                makeToolCard("Sign & Form Fill", "Draw signature & add text", 9, "#ECFDF5", "#047857", v -> openSignAndTextDialog()),
+                makeToolCard("Scan Batch PDF", "Multi-page scan to 1 PDF", 3, "#FEF3C7", "#92400E", v -> openScanBatchDialog())
+        ));
+
+        // ===================== TAB 3: PRINTER (LIVE INK, CONNECTION & HISTORY) =====================
+        ScrollView printerSv = new ScrollView(this);
+        printerSv.setVerticalScrollBarEnabled(false);
+        printerSv.setVisibility(View.GONE);
+        LinearLayout printerRoot = new LinearLayout(this);
+        printerRoot.setOrientation(LinearLayout.VERTICAL);
+        printerRoot.setPadding(dp(14), dp(10), dp(14), dp(18));
+        printerSv.addView(printerRoot);
+        tabViews[3] = printerSv;
+        tabContainer.addView(printerSv);
+
+        // Connection Card
+        LinearLayout connCard = card();
+        connCard.addView(secTitle(tr("Printer Connection", "प्रिंटर कनेक्शन")));
+        printerLiveStatusTxt = new TextView(this);
+        printerLiveStatusTxt.setText(printerName + " (" + printerIp + ") • Checking...");
+        printerLiveStatusTxt.setTextSize(12); printerLiveStatusTxt.setTypeface(null, Typeface.BOLD);
+        printerLiveStatusTxt.setTextColor(Color.parseColor("#0F766E"));
+        printerLiveStatusTxt.setPadding(0, 0, 0, dp(10));
+        connCard.addView(printerLiveStatusTxt);
+
+        LinearLayout mBar = new LinearLayout(this);
+        mBar.setBackground(bg(Color.parseColor("#0F172A"), 0, 0, 14));
+        mBar.setPadding(dp(3), dp(3), dp(3), dp(3));
+        String[] modes = {"Wi-Fi", "Wi-Fi Direct", "USB OTG"};
+        for (int i = 0; i < 3; i++) {
+            final String m = modes[i];
+            Button b = new Button(this);
+            b.setText(m); b.setAllCaps(false); b.setSingleLine(true); b.setTextSize(12); b.setTypeface(null, Typeface.BOLD);
+            b.setStateListAnimator(null); b.setPadding(dp(2), 0, dp(2), 0); b.setMinHeight(0); b.setMinimumHeight(0);
+            b.setLayoutParams(new LinearLayout.LayoutParams(0, dp(38), 1f));
+            bounce(b); b.setOnClickListener(v -> setMode(m));
+            modeBtns[i] = b; mBar.addView(b);
+        }
+        connCard.addView(mBar);
+        refreshModeUi();
+
+        LinearLayout connBtns = new LinearLayout(this); connBtns.setPadding(0, dp(10), 0, 0);
+        connBtns.addView(cleanBtn("Auto-Reconnect", "#DBEAFE", "#1D4ED8", v -> { autoSmartConnectPrinter(); refreshPrinterTabLive(); showCoolToast("Searching printer..."); }));
+        gap(connBtns, 8);
+        connBtns.addView(cleanBtn("Manage Printers", "#F1F5F9", "#0F172A", v -> openPrinterManagerDialog()));
+        connCard.addView(connBtns);
+        printerRoot.addView(connCard);
+
+        // Live Animated Ink Levels Card
+        LinearLayout inkCard = card();
+        LinearLayout inkHdr = new LinearLayout(this); inkHdr.setGravity(Gravity.CENTER_VERTICAL);
+        TextView inkH = secTitle("HP Smart Tank 589 Ink & Health");
+        inkH.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        inkHdr.addView(inkH);
+        inkHdr.addView(makeSmallChip("Refresh", "#E0F2FE", "#0369A1", v -> refreshPrinterTabLive()));
+        inkCard.addView(inkHdr);
+
+        printerInkBox = new LinearLayout(this);
+        printerInkBox.setOrientation(LinearLayout.VERTICAL);
+        printerInkBox.setPadding(0, dp(4), 0, dp(6));
+        inkCard.addView(printerInkBox);
+
+        LinearLayout hwRow1 = new LinearLayout(this); hwRow1.setPadding(0, dp(6), 0, 0);
+        hwRow1.addView(iconTile("Nozzle Check", 6, "#DCFCE7", "#166534", v -> printNozzleCheckPage()));
+        gap(hwRow1, 8);
+        hwRow1.addView(iconTile("HP EWS & PIN", 9, "#F3E8FF", "#6D28D9", v -> openInkAndDashboard()));
+        inkCard.addView(hwRow1);
+
+        LinearLayout hwRow2 = new LinearLayout(this); hwRow2.setPadding(0, dp(8), 0, 0);
+        hwRow2.addView(iconTile("Cleaning Guide", 1, "#FEF3C7", "#92400E", v -> openHelpAndCleaningDialog()));
+        gap(hwRow2, 8);
+        hwRow2.addView(iconTile("Check Update", 8, "#FFEDD5", "#C2410C", v -> checkAppUpdateFromGitHub()));
+        inkCard.addView(hwRow2);
+        printerRoot.addView(inkCard);
+
+        // Inline Saved Presets & Reprint History Card
+        LinearLayout histCard = card();
+        LinearLayout histHdr = new LinearLayout(this); histHdr.setGravity(Gravity.CENTER_VERTICAL);
+        TextView histTitle = secTitle("Presets & Reprint History");
+        histTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        histHdr.addView(histTitle);
+        histHdr.addView(makeSmallChip("+ Save Preset", "#DBEAFE", "#1D4ED8", v -> openPresetsAndHistoryDialog()));
+        histCard.addView(histHdr);
+
+        printerHistoryBox = new LinearLayout(this);
+        printerHistoryBox.setOrientation(LinearLayout.VERTICAL);
+        histCard.addView(printerHistoryBox);
+        printerRoot.addView(histCard);
+
+        outerRoot.addView(tabContainer);
+
+        // 3. SLEEK FLOATING PRINT CTA BAR (Compact, Breathing Glow when file loaded!)
+        stickyBar = new LinearLayout(this);
+        stickyBar.setOrientation(LinearLayout.HORIZONTAL);
+        stickyBar.setGravity(Gravity.CENTER_VERTICAL);
+        stickyBar.setBackgroundColor(Color.WHITE);
+        stickyBar.setPadding(dp(14), dp(8), dp(14), dp(8));
+        stickyBar.setElevation(dp(10));
+
+        estBadgeTxt = new TextView(this);
+        estBadgeTxt.setText("1 Copy\nStandard");
+        estBadgeTxt.setTextSize(11); estBadgeTxt.setTypeface(null, Typeface.BOLD);
+        estBadgeTxt.setTextColor(Color.parseColor("#475569"));
+        estBadgeTxt.setPadding(0, 0, dp(10), 0);
+        stickyBar.addView(estBadgeTxt);
+
+        printCtaBtn = new Button(this);
+        printCtaBtn.setText(tr("PRINT NOW", "प्रिंट करें"));
+        printCtaBtn.setAllCaps(false); printCtaBtn.setTextSize(15); printCtaBtn.setTypeface(null, Typeface.BOLD);
+        printCtaBtn.setTextColor(Color.WHITE);
+        printCtaBtn.setBackground(grad(Color.parseColor("#1D4ED8"), Color.parseColor("#0284C7"), 16));
+        printCtaBtn.setCompoundDrawablesWithIntrinsicBounds(makeVectorIcon(7, Color.WHITE), null, null, null);
+        printCtaBtn.setCompoundDrawablePadding(dp(8));
+        printCtaBtn.setPadding(dp(18), 0, dp(18), 0);
+        printCtaBtn.setLayoutParams(new LinearLayout.LayoutParams(0, dp(46), 1f));
+        bounce(printCtaBtn); printCtaBtn.setOnClickListener(v -> openInAppPrintSheet());
+        stickyBar.addView(printCtaBtn);
+        outerRoot.addView(stickyBar);
+
+        // 4. MODERN MATERIAL 3 BOTTOM NAVIGATION BAR (4 Tabs with Spring Pill Indicator!)
+        bottomNavBar = new LinearLayout(this);
+        bottomNavBar.setOrientation(LinearLayout.HORIZONTAL);
+        bottomNavBar.setBackgroundColor(Color.WHITE);
+        bottomNavBar.setPadding(dp(6), dp(6), dp(6), dp(8));
+        bottomNavBar.setElevation(dp(14));
+
+        String[] navTitles = {tr("Print", "प्रिंट"), tr("Studio", "स्टूडियो"), tr("Tools", "टूल्स"), tr("Printer", "प्रिंटर")};
+        int[] navIconIds = {7, 9, 5, 6};
+        for (int i = 0; i < 4; i++) {
+            final int tabIdx = i;
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER);
+            item.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            LinearLayout pill = new LinearLayout(this);
+            pill.setGravity(Gravity.CENTER);
+            pill.setPadding(dp(16), dp(5), dp(16), dp(5));
+            ImageView ic = new ImageView(this);
+            ic.setImageDrawable(makeVectorIcon(navIconIds[i], Color.parseColor("#64748B")));
+            ic.setLayoutParams(new LinearLayout.LayoutParams(dp(20), dp(20)));
+            pill.addView(ic);
+            item.addView(pill);
+
+            TextView lblTv = new TextView(this);
+            lblTv.setText(navTitles[i]);
+            lblTv.setTextSize(11); lblTv.setTypeface(null, Typeface.BOLD);
+            lblTv.setPadding(0, dp(2), 0, 0);
+            item.addView(lblTv);
+
+            item.setOnClickListener(v -> {
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                switchTab(tabIdx);
+            });
+            navItems[i] = item;
+            navPills[i] = pill;
+            navIcons[i] = ic;
+            navLabels[i] = lblTv;
+            bottomNavBar.addView(item);
+        }
+        outerRoot.addView(bottomNavBar);
+        appWrapper.addView(outerRoot);
+
+        // 5. ANIMATED FLOATING TOAST PILL OVERLAY
+        toastPillBox = new LinearLayout(this);
+        toastPillBox.setOrientation(LinearLayout.HORIZONTAL);
+        toastPillBox.setGravity(Gravity.CENTER_VERTICAL);
+        toastPillBox.setBackground(grad(Color.parseColor("#0F172A"), Color.parseColor("#1E3A8A"), 22));
+        toastPillBox.setPadding(dp(16), dp(10), dp(16), dp(10));
+        toastPillBox.setElevation(dp(16));
+        toastPillBox.setVisibility(View.GONE);
+        FrameLayout.LayoutParams tpLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        tpLp.setMargins(dp(18), dp(68), dp(18), 0);
+        toastPillBox.setLayoutParams(tpLp);
+        toastPillTxt = new TextView(this);
+        toastPillTxt.setTextColor(Color.WHITE); toastPillTxt.setTextSize(12); toastPillTxt.setTypeface(null, Typeface.BOLD);
+        toastPillBox.addView(toastPillTxt);
+        appWrapper.addView(toastPillBox);
+
+        for (TextView sh : sectionHeadings) sh.setTextColor(darkUi ? Color.parseColor("#38BDF8") : Color.parseColor("#1D4ED8"));
+        refreshBottomNavUi(false);
+        setContentView(appWrapper);
+    }
+
+    private LinearLayout makeQuickOrb(String label, int iconId, String bgHex, String fgHex, View.OnClickListener l) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER);
+        col.setPadding(dp(4), dp(4), dp(4), dp(4));
+        col.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        LinearLayout circle = new LinearLayout(this);
+        circle.setGravity(Gravity.CENTER);
+        circle.setBackground(makeRippleBg(Color.parseColor(bgHex), 0, 0, 24, Color.parseColor("#22000000")));
+        circle.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+        ImageView iv = new ImageView(this);
+        iv.setImageDrawable(makeVectorIcon(iconId, Color.parseColor(fgHex)));
+        iv.setLayoutParams(new LinearLayout.LayoutParams(dp(22), dp(22)));
+        circle.addView(iv);
+        col.addView(circle);
+
+        TextView tv = new TextView(this);
+        tv.setText(label); tv.setSingleLine(true); tv.setTextSize(11); tv.setTypeface(null, Typeface.BOLD);
+        tv.setTextColor(Color.parseColor("#334155")); tv.setPadding(0, dp(5), 0, 0);
+        col.addView(tv);
+
+        bounce(col);
+        col.setOnClickListener(l);
+        return col;
+    }
+
+    private Button makeMagicPill(String label, String bgHex, String fgHex, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(label); b.setAllCaps(false); b.setSingleLine(true); b.setTextSize(12); b.setTypeface(null, Typeface.BOLD);
+        b.setTextColor(Color.parseColor(fgHex));
+        b.setBackground(makeRippleBg(Color.parseColor(bgHex), 0, 0, 18, Color.parseColor("#22000000")));
+        b.setPadding(dp(14), 0, dp(14), 0); b.setMinHeight(0); b.setMinimumHeight(0); b.setMinWidth(0); b.setMinimumWidth(0); b.setStateListAnimator(null);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+        lp.setMargins(0, 0, dp(7), 0); b.setLayoutParams(lp);
+        bounce(b); b.setOnClickListener(l);
+        return b;
+    }
+
+    private TextView makeSectionHeading(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(14); tv.setTypeface(null, Typeface.BOLD);
+        tv.setTextColor(darkUi ? Color.parseColor("#38BDF8") : Color.parseColor("#1D4ED8"));
+        tv.setPadding(dp(4), dp(12), dp(4), dp(6));
+        sectionHeadings.add(tv);
+        return tv;
+    }
+
+    private LinearLayout makeToolPair(View left, View right) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, 0, 0, dp(9));
+        row.addView(left);
+        gap(row, 9);
+        row.addView(right);
+        return row;
+    }
+
+    private LinearLayout makeToolCard(String title, String subtitle, int iconId, String badgeBgHex, String fgHex, View.OnClickListener l) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(makeRippleBg(darkUi ? Color.parseColor("#131C2E") : Color.WHITE,
+                darkUi ? Color.parseColor("#1F2D47") : Color.parseColor("#E5EAF3"), dp(1), 18, Color.parseColor("#1A2563EB")));
+        c.setPadding(dp(13), dp(13), dp(13), dp(13));
+        c.setElevation(dp(2));
+        c.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        themedCards.add(c);
+
+        LinearLayout iconBadge = new LinearLayout(this);
+        iconBadge.setGravity(Gravity.CENTER);
+        iconBadge.setBackground(bg(Color.parseColor(badgeBgHex), 0, 0, 12));
+        iconBadge.setLayoutParams(new LinearLayout.LayoutParams(dp(38), dp(38)));
+        ImageView iv = new ImageView(this);
+        iv.setImageDrawable(makeVectorIcon(iconId, Color.parseColor(fgHex)));
+        iv.setLayoutParams(new LinearLayout.LayoutParams(dp(20), dp(20)));
+        iconBadge.addView(iv);
+        c.addView(iconBadge);
+
+        TextView t = new TextView(this);
+        t.setText(title); t.setSingleLine(true); t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setTextSize(13); t.setTypeface(null, Typeface.BOLD);
+        t.setTextColor(darkUi ? Color.parseColor("#F8FAFC") : Color.parseColor("#0F172A"));
+        t.setPadding(0, dp(9), 0, dp(2));
+        c.addView(t);
+
+        TextView sub = new TextView(this);
+        sub.setText(subtitle); sub.setSingleLine(true); sub.setEllipsize(TextUtils.TruncateAt.END);
+        sub.setTextSize(11);
+        sub.setTextColor(darkUi ? Color.parseColor("#94A3B8") : Color.parseColor("#64748B"));
+        c.addView(sub);
+
+        bounce(c);
+        c.setOnClickListener(l);
+        return c;
+    }
+
+    private void switchTab(int idx) {
+        if (idx < 0 || idx >= 4) return;
+        int prev = currentTab;
+        currentTab = idx;
+        for (int i = 0; i < 4; i++) {
+            if (tabViews[i] != null) tabViews[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
+        }
+        ScrollView activeSv = tabViews[idx];
+        if (activeSv != null && prev != idx) {
+            float dir = (idx > prev) ? dp(26) : -dp(26);
+            activeSv.setAlpha(0f);
+            activeSv.setTranslationX(dir);
+            activeSv.animate().alpha(1f).translationX(0f).setDuration(230)
+                    .setInterpolator(new DecelerateInterpolator(1.8f)).start();
+        }
+        refreshBottomNavUi(true);
+        if (idx == 1 && rawBmp != null) applyEditsToPreview();
+        if (idx == 3) refreshPrinterTabLive();
+    }
+
+    private void refreshBottomNavUi(boolean animateActive) {
+        int[] navIconIds = {7, 9, 5, 6};
+        int activeFg = darkUi ? Color.parseColor("#38BDF8") : Color.parseColor("#1D4ED8");
+        int activeBg = darkUi ? Color.parseColor("#1E3A5F") : Color.parseColor("#DBEAFE");
+        int inactiveFg = darkUi ? Color.parseColor("#94A3B8") : Color.parseColor("#64748B");
+        for (int i = 0; i < 4; i++) {
+            boolean act = (i == currentTab);
+            if (navPills[i] != null) {
+                navPills[i].setBackground(act ? bg(activeBg, 0, 0, 16) : null);
+                if (act && animateActive) {
+                    navPills[i].setScaleX(0.78f); navPills[i].setScaleY(0.78f);
+                    navPills[i].animate().scaleX(1f).scaleY(1f).setDuration(240)
+                            .setInterpolator(new OvershootInterpolator(2.3f)).start();
+                }
+            }
+            if (navIcons[i] != null) navIcons[i].setImageDrawable(makeVectorIcon(navIconIds[i], act ? activeFg : inactiveFg));
+            if (navLabels[i] != null) navLabels[i].setTextColor(act ? activeFg : inactiveFg);
+        }
+    }
+
+    private void updateCtaPulse(boolean loaded) {
+        if (printCtaBtn == null) return;
+        if (ctaGlowAnim != null) { ctaGlowAnim.cancel(); ctaGlowAnim = null; }
+        printCtaBtn.setScaleX(1f); printCtaBtn.setScaleY(1f);
+        if (loaded) {
+            ctaGlowAnim = ObjectAnimator.ofFloat(printCtaBtn, View.ALPHA, 1f, 0.88f, 1f);
+            ctaGlowAnim.setDuration(1800);
+            ctaGlowAnim.setRepeatCount(ValueAnimator.INFINITE);
+            ctaGlowAnim.start();
+        }
+    }
+
+    // SMART AUTO-SUGGESTION ENGINE: Detects file type & puts 1-tap actions right on screen!
+    private void updateSmartAutoBar(int docKind) {
+        currentDocKind = docKind;
+        if (smartAutoCard == null || smartAutoStrip == null) return;
+        smartAutoStrip.removeAllViews();
+        if (docKind == 0) {
+            smartAutoCard.setVisibility(View.GONE);
+            return;
+        }
+        smartAutoCard.setVisibility(View.VISIBLE);
+        smartAutoCard.setAlpha(0f); smartAutoCard.setTranslationY(dp(14));
+        smartAutoCard.animate().alpha(1f).translationY(0f).setDuration(260)
+                .setInterpolator(new DecelerateInterpolator(1.6f)).start();
+
+        if (docKind == 1) { // Multi-page or Single PDF
+            smartAutoTitle.setText(tr("Smart PDF Suggestions (" + totalPages + " pg)", "स्मार्ट PDF सुझाव (" + totalPages + " पेज)"));
+            if (totalPages > 1) {
+                smartAutoStrip.addView(makeMagicPill("Auto Duplex", "#DBEAFE", "#1D4ED8", v -> {
+                    duplexSp.setSelection(4);
+                    showCoolToast("Auto Manual Duplex ON (Odd -> Flip -> Even)");
+                    openInAppPrintSheet();
+                }));
+                smartAutoStrip.addView(makeMagicPill("2-in-1 Notes", "#DCFCE7", "#166534", v -> {
+                    multiSp.setSelection(1); setColor(1); inkSaverCheck.setChecked(true);
+                    showCoolToast("2-in-1 B&W Ink Saver set!");
+                }));
+                smartAutoStrip.addView(makeMagicPill("Page Manager", "#EDE9FE", "#5B21B6", v -> openAllPagesListDialog()));
+            }
+            smartAutoStrip.addView(makeMagicPill("Compress PDF", "#CCFBF1", "#0F766E", v -> openCompressPdfDialog()));
+            smartAutoStrip.addView(makeMagicPill("AI OCR Text", "#FEF3C7", "#92400E", v -> openAiOcrDialog()));
+            smartAutoStrip.addView(makeMagicPill("Sign / Stamp", "#FCE7F3", "#9D174D", v -> openSignAndTextDialog()));
+        } else if (docKind == 2) { // Photo / Portrait
+            smartAutoTitle.setText(tr("Smart Photo & AI Actions", "स्मार्ट फ़ोटो और AI टूल्स"));
+            smartAutoStrip.addView(makeMagicPill("AI BG Cutout", "#EDE9FE", "#5B21B6", v -> openAiBackgroundCutoutDialog()));
+            smartAutoStrip.addView(makeMagicPill("Passport Sheet", "#FCE7F3", "#BE185D", v -> {
+                if (rawBmp != null) openPassportCustomDialog(rawBmp); else startPassportSheet();
+            }));
+            smartAutoStrip.addView(makeMagicPill("Auto Enhance", "#DCFCE7", "#166534", v -> {
+                editBright = 12; editContrast = 125; editSat = 115; shadowFixOn = true;
+                sbBright.setProgress(112); sbContrast.setProgress(75); sbSat.setProgress(115); applyEditsToPreview();
+                showCoolToast("Photo auto-enhanced!");
+            }));
+            smartAutoStrip.addView(makeMagicPill("Under 100KB", "#DBEAFE", "#1D4ED8", v -> compressPhotoToTargetKb(100)));
+            smartAutoStrip.addView(makeMagicPill("Open Studio", "#FEF3C7", "#92400E", v -> switchTab(1)));
+        } else if (docKind == 3) { // Camera / Printer Scan
+            smartAutoTitle.setText(tr("Smart Scan Actions", "स्मार्ट स्कैन टूल्स"));
+            smartAutoStrip.addView(makeMagicPill("Magic White Clean", "#DCFCE7", "#166534", v -> {
+                bgCleanMode = 1; shadowFixOn = true; setColor(2); refreshBgBtnsUi(); applyEditsToPreview();
+                showCoolToast("Document whitened & sharpened!");
+            }));
+            smartAutoStrip.addView(makeMagicPill("+ Scan Next", "#DBEAFE", "#1D4ED8", v -> openScanBatchDialog()));
+            smartAutoStrip.addView(makeMagicPill("Save Scan PDF", "#CCFBF1", "#0F766E", v -> saveScanBatchAsPdf()));
+            smartAutoStrip.addView(makeMagicPill("AI OCR Text", "#FEF3C7", "#92400E", v -> openAiOcrDialog()));
+            smartAutoStrip.addView(makeMagicPill("Free Crop", "#EDE9FE", "#5B21B6", v -> openFreeCropDialog()));
+        } else { // ID Card
+            smartAutoTitle.setText(tr("Smart ID Card Actions", "स्मार्ट ID कार्ड टूल्स"));
+            smartAutoStrip.addView(makeMagicPill("Swap Front/Back", "#DBEAFE", "#1D4ED8", v -> { Bitmap t = idFront; idFront = idBack; idBack = t; buildIdSheet(); }));
+            smartAutoStrip.addView(makeMagicPill("Mask ID Digits", "#FCE7F3", "#9D174D", v -> { maskIdDigits = !maskIdDigits; buildIdSheet(); showCoolToast(maskIdDigits ? "ID Digits Masked" : "Mask Removed"); }));
+            smartAutoStrip.addView(makeMagicPill("Crop / +2nd", "#DCFCE7", "#166534", v -> openIdAdjustMenu()));
+            smartAutoStrip.addView(makeMagicPill("Save PDF", "#EDE9FE", "#5B21B6", v -> saveCurrentAsPdf()));
+        }
+    }
+
+    // AUTO-DETECT CONNECTION ENGINE: Checks USB -> Saved Wi-Fi IP -> Wi-Fi Direct (192.168.223.1)
+    private void autoSmartConnectPrinter() {
+        checkUsb();
+        if (usbPrinter != null) {
+            connMode = "USB OTG";
+            uiHandler.post(() -> {
+                badgeTxt.setText("USB");
+                refreshModeUi();
+                statusTxt.setText("Auto-Connected: USB OTG (" + usbPrinter.getProductName() + ")");
+                if (statusDot != null) statusDot.setBackground(bg(Color.parseColor("#38BDF8"), 0, 0, 6));
+            });
+            return;
+        }
+        ioEx.execute(() -> {
+            String st = queryLivePrinterStatus(printerIp);
+            if (!st.startsWith("Offline")) {
+                uiHandler.post(() -> {
+                    statusTxt.setText(printerName + " (" + printerIp + ") • " + st);
+                    if (statusDot != null) statusDot.setBackground(bg(Color.parseColor("#4ADE80"), 0, 0, 6));
+                });
+                return;
+            }
+            // Try Wi-Fi Direct default IP automatically
+            String wdSt = queryLivePrinterStatus("192.168.223.1");
+            if (!wdSt.startsWith("Offline")) {
+                printerIp = "192.168.223.1"; connMode = "Wi-Fi Direct";
+                getSharedPreferences("aman_print_prefs", MODE_PRIVATE).edit()
+                        .putString("last_conn_mode", connMode).putString("last_printer_ip", printerIp).apply();
+                uiHandler.post(() -> {
+                    badgeTxt.setText("Direct"); refreshModeUi();
+                    statusTxt.setText("Auto Wi-Fi Direct (192.168.223.1) • " + wdSt);
+                    if (statusDot != null) statusDot.setBackground(bg(Color.parseColor("#4ADE80"), 0, 0, 6));
+                });
+                return;
+            }
+            autoReconnectSavedPrinter();
+        });
+    }
+
+    // LIVE PRINTER TAB ENGINE: Animated Ink Bars + Inline Presets & Reprint History
+    private void refreshPrinterTabLive() {
+        if (printerInkBox == null) return;
+        if (printerLiveStatusTxt != null) printerLiveStatusTxt.setText(printerName + " (" + printerIp + ") • Checking live status...");
+        printerInkBox.removeAllViews();
+        TextView loadingTv = new TextView(this);
+        loadingTv.setText("Reading HP Smart Tank 589 ink levels...");
+        loadingTv.setTextSize(12); loadingTv.setTextColor(Color.parseColor("#64748B"));
+        printerInkBox.addView(loadingTv);
+
+        ioEx.execute(() -> {
+            String liveSt = queryLivePrinterStatus(printerIp);
+            String xml = fetchPrinterXml("https://" + printerIp + "/DevMgmt/ConsumableConfigDyn.xml");
+            if (xml == null) xml = fetchPrinterXml("http://" + printerIp + "/DevMgmt/ConsumableConfigDyn.xml");
+            List<String> labels = new ArrayList<>(); List<String> infos = new ArrayList<>(); List<Integer> pcts = new ArrayList<>();
+            if (xml != null) {
+                Matcher mLabel = Pattern.compile("<dd:ConsumableLabelCode>([^<]+)</dd:ConsumableLabelCode>").matcher(xml);
+                Matcher mPct = Pattern.compile("<dd:ConsumablePercentageLevelRemaining>(\\d+)</dd:ConsumablePercentageLevelRemaining>").matcher(xml);
+                Matcher mState = Pattern.compile("<dd:ConsumableState>([^<]+)</dd:ConsumableState>").matcher(xml);
+                while (mLabel.find()) {
+                    labels.add(mLabel.group(1));
+                    int pct = mPct.find() ? Integer.parseInt(mPct.group(1)) : -1;
+                    String st = mState.find() ? mState.group(1) : "OK";
+                    pcts.add(pct);
+                    infos.add(pct >= 0 ? (pct + "% • " + st) : st);
+                }
+            }
+            uiHandler.post(() -> {
+                if (printerLiveStatusTxt != null) {
+                    printerLiveStatusTxt.setText(printerName + " (" + printerIp + ") • " + liveSt);
+                    boolean online = !liveSt.startsWith("Offline");
+                    printerLiveStatusTxt.setTextColor(online ? Color.parseColor("#16A34A") : Color.parseColor("#D97706"));
+                    if (statusDot != null) statusDot.setBackground(bg(online ? Color.parseColor("#4ADE80") : Color.parseColor("#FBBF24"), 0, 0, 6));
+                }
+                printerInkBox.removeAllViews();
+                if (labels.isEmpty()) {
+                    TextView tv = new TextView(this);
+                    tv.setText(liveSt.startsWith("Offline")
+                            ? "Connect to HP Smart Tank 589 Wi-Fi / Wi-Fi Direct to see live C-M-Y-K ink bars."
+                            : "Printer online! Tap 'HP EWS & PIN' below for detailed tank diagnostics.");
+                    tv.setTextSize(12); tv.setTextColor(darkUi ? Color.parseColor("#94A3B8") : Color.parseColor("#64748B"));
+                    printerInkBox.addView(tv);
+                } else {
+                    for (int i = 0; i < labels.size(); i++) {
+                        String code = labels.get(i); int pct = pcts.get(i);
+                        int col = code.contains("C") ? Color.parseColor("#06B6D4") : code.contains("M") ? Color.parseColor("#EC4899") : code.contains("Y") ? Color.parseColor("#EAB308") : Color.parseColor("#334155");
+                        TextView t = new TextView(this);
+                        t.setText(code + " Tank — " + infos.get(i));
+                        t.setTextSize(12); t.setTypeface(null, Typeface.BOLD);
+                        t.setTextColor(darkUi && col == Color.parseColor("#334155") ? Color.parseColor("#E2E8F0") : col);
+                        t.setPadding(0, dp(4), 0, dp(2));
+                        printerInkBox.addView(t);
+                        if (pct >= 0) {
+                            ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+                            pb.setMax(100); pb.setProgress(0); pb.setProgressTintList(ColorStateList.valueOf(col));
+                            printerInkBox.addView(pb);
+                            ObjectAnimator.ofInt(pb, "progress", 0, pct).setDuration(650).start();
+                        }
+                    }
+                }
+            });
+        });
+
+        // Populate inline saved presets & recent reprint jobs
+        if (printerHistoryBox != null) {
+            printerHistoryBox.removeAllViews();
+            SharedPreferences sp = getSharedPreferences("aman_print_prefs", MODE_PRIVATE);
+            String histRaw = sp.getString("print_history", "");
+            if (histRaw.isEmpty()) {
+                TextView empty = new TextView(this);
+                empty.setText("No print jobs yet — your recent prints will appear here for 1-tap reprint.");
+                empty.setTextSize(12); empty.setTextColor(darkUi ? Color.parseColor("#94A3B8") : Color.parseColor("#64748B"));
+                printerHistoryBox.addView(empty);
+            } else {
+                int shown = 0;
+                for (String h : histRaw.split("\\|")) {
+                    if (shown >= 5) break;
+                    String[] parts = h.split(";;");
+                    if (parts.length < 2) continue;
+                    final String uriStr = parts.length >= 3 ? parts[2] : "";
+                    Button hb = cleanBtn(parts[0] + " • " + parts[1] + (uriStr.isEmpty() ? "" : "  [Reprint]"), "#F1F5F9", "#0F172A", v -> {
+                        if (!uriStr.isEmpty()) {
+                            try { loadUri(Uri.parse(uriStr)); switchTab(0); showCoolToast("Loaded for 1-tap Reprint!"); }
+                            catch (Exception e) { showCoolToast("Original file moved/deleted"); }
+                        }
+                    });
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+                    lp.setMargins(0, dp(5), 0, 0); hb.setLayoutParams(lp);
+                    printerHistoryBox.addView(hb);
+                    shown++;
+                }
+            }
+        }
+    }
+
+    // SILENT BACKGROUND AUTO-UPDATE CHECKER (Shows banner only when a newer build is published!)
+    private void checkAppUpdateSilently() {
+        ioEx.execute(() -> {
+            try {
+                HttpURLConnection c = openInternetHttp("https://api.github.com/repos/abhishe0k9-maker/Abhishek-print-/releases/latest", "GET", 5000, 8000);
+                c.setRequestProperty("Accept", "application/vnd.github+json");
+                if (c.getResponseCode() != 200) return;
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(c.getInputStream()))) {
+                    String line; while ((line = br.readLine()) != null) sb.append(line);
+                }
+                JSONObject json = new JSONObject(sb.toString());
+                String published = json.optString("published_at", "");
+                String pageUrl = json.optString("html_url", "https://github.com/abhishe0k9-maker/Abhishek-print-/releases");
+                String apkUrl = pageUrl;
+                JSONArray assets = json.optJSONArray("assets");
+                if (assets != null) {
+                    for (int i = 0; i < assets.length(); i++) {
+                        JSONObject a = assets.getJSONObject(i);
+                        if (a.optString("name", "").endsWith(".apk")) {
+                            apkUrl = a.optString("browser_download_url", pageUrl);
+                            break;
+                        }
+                    }
+                }
+                SharedPreferences sp = getSharedPreferences("aman_print_prefs", MODE_PRIVATE);
+                String seenPub = sp.getString("seen_release_pub", "");
+                if (seenPub.isEmpty()) {
+                    // First run on this build: remember current timestamp so we only alert on future newer builds
+                    sp.edit().putString("seen_release_pub", published).apply();
+                    return;
+                }
+                if (!published.isEmpty() && !published.equals(seenPub)) {
+                    pendingUpdateUrl = apkUrl;
+                    sp.edit().putString("seen_release_pub", published).apply();
+                    uiHandler.post(() -> {
+                        if (updateBannerBox != null) {
+                            updateBannerBox.setVisibility(View.VISIBLE);
+                            updateBannerBox.setAlpha(0f); updateBannerBox.setTranslationY(-dp(20));
+                            updateBannerBox.animate().alpha(1f).translationY(0f).setDuration(300).start();
+                        }
+                    });
+                }
+            } catch (Exception ignored) {}
+        });
     }
 
     private Button makeSmallChip(String text, String bgHex, String fgHex, View.OnClickListener l) {
@@ -1421,7 +2114,20 @@ public class MainActivity extends AppCompatActivity {
             }
             if (token != previewToken) return;
             final Bitmap out = applyAllEdits(previewBase);
-            uiHandler.post(() -> { if (token == previewToken && out != null) previewImg.setImageBitmap(out); });
+            uiHandler.post(() -> {
+                if (token == previewToken && out != null) {
+                    boolean firstReveal = (previewImg.getTag() == null || !previewImg.getTag().equals(src));
+                    previewImg.setImageBitmap(out);
+                    previewImg.setTag(src);
+                    if (studioPreviewImg != null) studioPreviewImg.setImageBitmap(out);
+                    if (firstReveal) {
+                        previewImg.setAlpha(0.6f);
+                        previewImg.setScaleX(0.95f); previewImg.setScaleY(0.95f);
+                        previewImg.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(240)
+                                .setInterpolator(new OvershootInterpolator(1.3f)).start();
+                    }
+                }
+            });
         });
     }
 
@@ -1526,16 +2232,19 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void applyAppThemeUi() {
-        try { getWindow().setStatusBarColor(darkUi ? Color.parseColor("#0B1220") : Color.parseColor("#0A4582")); } catch (Exception ignored) {}
+        try { getWindow().setStatusBarColor(darkUi ? Color.parseColor("#090E1A") : Color.parseColor("#0F172A")); } catch (Exception ignored) {}
         if (themeBtn != null) themeBtn.setText(darkUi ? tr("Light", "लाइट") : tr("Dark", "डार्क"));
-        if (outerRoot != null) outerRoot.setBackgroundColor(darkUi ? Color.parseColor("#0F172A") : Color.parseColor("#EEF2F6"));
-        if (stickyBar != null) stickyBar.setBackgroundColor(darkUi ? Color.parseColor("#1E293B") : Color.WHITE);
+        if (outerRoot != null) outerRoot.setBackgroundColor(darkUi ? Color.parseColor("#090E1A") : Color.parseColor("#F4F6FB"));
+        if (stickyBar != null) stickyBar.setBackgroundColor(darkUi ? Color.parseColor("#131C2E") : Color.WHITE);
+        if (bottomNavBar != null) bottomNavBar.setBackgroundColor(darkUi ? Color.parseColor("#0F172A") : Color.WHITE);
         if (estBadgeTxt != null) estBadgeTxt.setTextColor(darkUi ? Color.parseColor("#CBD5E1") : Color.parseColor("#475569"));
         for (LinearLayout card : themedCards) {
-            card.setBackground(bg(darkUi ? Color.parseColor("#1E293B") : Color.WHITE,
-                    darkUi ? Color.parseColor("#334155") : Color.parseColor("#E2E8F0"), dp(1), 16));
+            card.setBackground(makeRippleBg(darkUi ? Color.parseColor("#131C2E") : Color.WHITE,
+                    darkUi ? Color.parseColor("#1F2D47") : Color.parseColor("#E5EAF3"), dp(1), 18, Color.parseColor("#142563EB")));
             tintCardTexts(card, darkUi);
         }
+        refreshBottomNavUi(false);
+        if (rawBmp == null && pdfRen == null) showEmptyHintPreview();
     }
 
     private void tintCardTexts(ViewGroup vg, boolean isDark) {
@@ -1547,8 +2256,8 @@ public class MainActivity extends AppCompatActivity {
                 ((CheckBox) ch).setTextColor(isDark ? Color.parseColor("#F1F5F9") : Color.parseColor("#0F172A"));
             } else if (ch instanceof TextView && !(ch instanceof Button) && !(ch instanceof EditText)) {
                 TextView tv = (TextView) ch;
-                if (tv == advToggleTxt || tv == editToggleTxt) {
-                    tv.setTextColor(isDark ? Color.parseColor("#38BDF8") : Color.parseColor("#0F5A9C"));
+                if (tv == advToggleTxt || tv == editToggleTxt || tv == smartAutoTitle) {
+                    tv.setTextColor(isDark ? Color.parseColor("#38BDF8") : Color.parseColor("#2563EB"));
                 } else {
                     tv.setTextColor(isDark ? Color.parseColor("#E2E8F0") : Color.parseColor("#0F172A"));
                 }
@@ -1560,16 +2269,20 @@ public class MainActivity extends AppCompatActivity {
         hindiUi = !hindiUi;
         getSharedPreferences("aman_print_prefs", MODE_PRIVATE).edit().putBoolean("hindi_ui", hindiUi).apply();
         applyLanguageUi();
-        Toast.makeText(this, hindiUi ? "हिंदी भाषा चालू" : "English UI Active", Toast.LENGTH_SHORT).show();
+        showCoolToast(hindiUi ? "हिंदी भाषा चालू हो गई" : "English UI Active");
     }
 
     private void applyLanguageUi() {
         if (langBtn != null) langBtn.setText(hindiUi ? "EN" : "हिंदी");
         if (printCtaBtn != null) printCtaBtn.setText(tr("PRINT NOW", "प्रिंट करें"));
         if (themeBtn != null) themeBtn.setText(darkUi ? tr("Light", "लाइट") : tr("Dark", "डार्क"));
-        if (rawBmp == null && pdfRen == null && pageTxt != null) {
-            pageTxt.setText(tr("Select a file or scan from printer", "फ़ाइल चुनें या प्रिंटर से स्कैन करें"));
+        String[] navTitles = {tr("Print", "प्रिंट"), tr("Studio", "स्टूडियो"), tr("Tools", "टूल्स"), tr("Printer", "प्रिंटर")};
+        for (int i = 0; i < 4; i++) if (navLabels[i] != null) navLabels[i].setText(navTitles[i]);
+        if (rawBmp == null && pdfRen == null) {
+            if (pageTxt != null) pageTxt.setText(tr("Tap below to open a file or scan", "फ़ाइल चुनने या स्कैन करने के लिए टैप करें"));
+            showEmptyHintPreview();
         }
+        updateEstBadge();
     }
 
     private void updateEstBadge() {
@@ -1634,18 +2347,34 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showEmptyHintPreview() {
-        Bitmap ph = Bitmap.createBitmap(720, 380, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(ph); c.drawColor(Color.parseColor("#F8FAFC"));
+        Bitmap ph = Bitmap.createBitmap(760, 360, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(ph);
+        c.drawColor(darkUi ? Color.parseColor("#0F172A") : Color.parseColor("#F8FAFF"));
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setStyle(Paint.Style.STROKE); p.setColor(Color.parseColor("#94A3B8")); p.setStrokeWidth(3);
-        p.setPathEffect(new DashPathEffect(new float[]{14, 10}, 0));
-        c.drawRoundRect(30, 30, 690, 350, 24, 24, p);
-        p.setPathEffect(null); p.setStyle(Paint.Style.FILL); p.setColor(Color.parseColor("#475569"));
-        p.setTextAlign(Paint.Align.CENTER); p.setTextSize(28);
-        c.drawText("फ़ाइल चुनें या प्रिंटर से स्कैन करें", 360, 180, p);
-        p.setTextSize(20); p.setColor(Color.parseColor("#64748B"));
-        c.drawText("Open File • Printer Scan • Passport • ID Card", 360, 225, p);
-        previewImg.setImageBitmap(ph);
+        p.setStyle(Paint.Style.STROKE); p.setColor(darkUi ? Color.parseColor("#334155") : Color.parseColor("#93C5FD")); p.setStrokeWidth(4);
+        p.setPathEffect(new DashPathEffect(new float[]{16, 12}, 0));
+        c.drawRoundRect(26, 26, 734, 334, 34, 34, p);
+        p.setPathEffect(null);
+
+        // Glowing circular upload badge
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(darkUi ? Color.parseColor("#1E3A5F") : Color.parseColor("#DBEAFE"));
+        c.drawCircle(380, 122, 52, p);
+        p.setColor(darkUi ? Color.parseColor("#38BDF8") : Color.parseColor("#2563EB"));
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(7); p.setStrokeCap(Paint.Cap.ROUND);
+        c.drawLine(380, 146, 380, 98, p);
+        c.drawLine(360, 118, 380, 98, p);
+        c.drawLine(400, 118, 380, 98, p);
+
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(darkUi ? Color.parseColor("#F1F5F9") : Color.parseColor("#0F172A"));
+        p.setTextAlign(Paint.Align.CENTER); p.setTextSize(32); p.setTypeface(Typeface.DEFAULT_BOLD);
+        c.drawText(tr("Tap to Open PDF or Photo", "PDF या फ़ोटो खोलने के लिए टैप करें"), 380, 224, p);
+        p.setTextSize(22); p.setTypeface(Typeface.DEFAULT);
+        p.setColor(darkUi ? Color.parseColor("#94A3B8") : Color.parseColor("#64748B"));
+        c.drawText(tr("Auto-detects PDF, ID Card, Passport & AI Tools", "फ़ाइल चुनते ही स्मार्ट AI टूल्स अपने आप दिखेंगे"), 380, 266, p);
+        if (previewImg != null) { previewImg.setTag(null); previewImg.setImageBitmap(ph); }
+        if (studioPreviewImg != null) studioPreviewImg.setImageBitmap(ph);
     }
 
     private void applyPreset(int idx) {
@@ -1673,7 +2402,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void setMode(String m) {
         TransitionManager.beginDelayedTransition(rootBox, new AutoTransition().setDuration(160));
-        connMode = m; badgeTxt.setText(m); refreshModeUi();
+        connMode = m; badgeTxt.setText(m.equals("Wi-Fi Direct") ? "Direct" : (m.equals("USB OTG") ? "USB" : "Wi-Fi")); refreshModeUi();
         bindToWifiNetwork(false);
         if (m.equals("Wi-Fi Direct")) {
             printerIp = "192.168.223.1";
@@ -1758,6 +2487,10 @@ public class MainActivity extends AppCompatActivity {
                 showPdfPage(0);
                 buildPdfThumbnails();
                 updateEstBadge();
+                updateCtaPulse(true);
+                updateSmartAutoBar(1);
+                if (currentTab != 0 && currentTab != 1) switchTab(0);
+                showCoolToast(tr("PDF ready (" + totalPages + " pages) • Smart tools unlocked", totalPages + " पेज की PDF तैयार • स्मार्ट टूल्स चालू"));
             } else {
                 Bitmap b = decodeSampledBitmap(uri, 2400);
                 if (b == null) return;
@@ -4830,7 +5563,7 @@ public class MainActivity extends AppCompatActivity {
                 final String dlUrl = apkUrl;
                 uiHandler.post(() -> new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
                         .setTitle("Aman Print Update Check")
-                        .setMessage("Latest Release: " + relTitle + "\nUpdated: " + published + "\n\nInstalled: v2.0 (Direct install keeps all your settings!)")
+                        .setMessage("Latest Release: " + relTitle + "\nUpdated: " + published + "\n\nInstalled: v3.0 (Direct install keeps all your settings!)")
                         .setPositiveButton("Download APK", (d, w) -> {
                             try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(dlUrl))); } catch (Exception ignored) {}
                         })
