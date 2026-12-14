@@ -5,6 +5,10 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+# needed so the build can publish the APK as a downloadable Release
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -22,11 +26,36 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      # Same signing key every time = new APK installs over the old one without uninstalling.
+      - name: Restore signing key (if present)
+        run: |
+          if [ -f .github/aman-debug.keystore.b64 ]; then
+            base64 -d .github/aman-debug.keystore.b64 > aman-debug.keystore
+            echo "Signing key restored"
+          else
+            echo "No signing key file, using default debug key"
+          fi
+
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon
 
-      - name: Upload APK
+      - name: Name the APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk AmanPrint.apk
+
+      - name: Upload APK (Actions artifact)
         uses: actions/upload-artifact@v4
         with:
           name: SmartTank589Pro-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: AmanPrint.apk
+
+      # Direct download link for the phone: Releases page -> "Aman Print (latest build)" -> AmanPrint.apk
+      - name: Publish APK as Release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest AmanPrint.apk \
+            --target "$GITHUB_SHA" \
+            --title "Aman Print (latest build)" \
+            --notes "Latest automatic build. Download AmanPrint.apk below and install it on your phone."
