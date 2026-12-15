@@ -1,51 +1,38 @@
-# Aman Print (v2.0)
+# Aman Print
 
-Free, ad-free Android app to print **photos, images, PDFs, and web pages** straight to your Wi-Fi / Wi-Fi Direct / USB printer.
-No ads, no login/account, no tracking. Built and tested for the **HP Smart Tank 589** and compatible with most IPP-capable (driverless) printers.
+Free Android app to print **photos, images and PDFs** straight to your Wi-Fi / Wi-Fi Direct / USB printer.
+**No ads, no account, no subscription.** Built and tested for the **HP Smart Tank 589** and works with most IPP-capable (driverless) printers.
 
-> **Smart Dual-Network & Privacy:** Local printer jobs route directly over your Wi-Fi socket, while optional online tools (Web Print, URL Download, and GitHub Update Check) use your active internet connection — so 5G/4G stays usable even while connected to Wi-Fi Direct. Contains no ad or tracking libraries.
+> **Privacy note:** Your PDFs, photos, and scans are processed locally on your phone and are never uploaded to any Aman Print server. Optional on-device AI tools (ML Kit Document Scanner, AI Background Cutout, and Hindi/English OCR) use Google Play services / ML Kit libraries, which may collect standard anonymous usage diagnostics per Google Play services policies.
 
 ## Features
 
-### Printing
-- **Connections:** Wi-Fi, Wi-Fi Direct (`192.168.223.1`), and USB OTG with automatic printer discovery, saved printers, and auto-reconnect
-- **Double-sided helpers:** Front (odd) pages, back (even) pages normal/reverse, and guided manual duplex (odd → flip → even)
-- **Layout & control:** Page range (`1-5`, `1,3,7`), copies with collate/uncollate, reverse order, portrait/landscape, 2-in-1, 4-in-1, 6-in-1, 9-in-1, booklet, and 2×2 poster
-- **Paper & ink:** A4, A5, Legal, 4×6, 5×7, and custom sheets; plain / glossy / matte / cardstock quality, ink saver, presets, and print history with one-tap reprint
-- **Printer maintenance:** Live printer status, ink levels, built-in CMYK nozzle-check page, printhead cleaning guide, and HP EWS/WebScan with encrypted PIN auto-fill
+**Printing & Connection**
+- Wi-Fi, Wi-Fi Direct, and USB OTG support with auto-discovery, live Connected/Offline status, saved printers, and dual-network support (keep 4G/5G active alongside Wi-Fi Direct)
+- Double-sided helpers: front (odd) pages, back (even) pages normal/reverse, and guided manual duplex (odd → flip → even)
+- Page range (`1-5`, `1,3,7`), copies with collate, reverse order, portrait/landscape
+- Multi-page layouts: 2-in-1, 4-in-1, 6-in-1, 9-in-1, saddle-stitch booklet, 2×2 poster
+- Paper sizes: A4, A5, Legal, 4×6, 5×7, 25×21 cm glossy, ruled/punched sheet; plain/glossy/matte quality and Ink Saver
+- Live ink tank levels, nozzle-check test page, HP EWS/WebScan PIN auto-fill, presets, and one-tap reprint history
 
-### PDF & AI Studio Tools
-- **Unlock Password PDF:** Automatically prompts for password on locked PDFs, opens them, and optionally saves an unlocked copy in Downloads
-- **AI Background Cutout (ML Kit):** On-device person segmentation with feathered edges for Studio White, Passport Blue, Deep Blue, Red, or Gray backgrounds
-- **AI OCR Text Scanner (Hindi + English):** Extract editable text from photos, scanned notes, or PDF pages — copy, share, or turn into a clean A4 print page
-- **Page Manager:** Select All / None / Odd / Even / Invert, **Copy, Cut, Paste, Delete**, reorder, per-page rotate, and pinch-to-zoom preview
-- **PDF utilities:** Save edited PDF, compress PDF (100 / 150 / 220 DPI), merge multiple PDFs, photos to PDF, and export PDF pages to JPG
+**PDF & Document Tools**
+- Password PDF unlock (open and save unlocked copy)
+- Page Manager: select All/None/Odd/Even/Invert, Copy, Cut, Paste, Delete, reorder, rotate, and HD Zoom Inspector
+- Merge PDFs, Photos to PDF, Compress PDF, PDF to JPG
+- Printable A4 templates (Ruled, Assignment Border, Graph, Dot Grid) and 300 DPI QR Posters (UPI, Wi-Fi, Custom Link)
 
-### Web, QR & Photo Editing
-- **Web & URL Print:** Built-in browser to capture and print webpages or admit cards, plus direct PDF/image URL download
-- **Printable QR Studio:** Generate 300 DPI printable **UPI Payment QR posters**, **Wi-Fi Share QR cards**, and custom link/text QR posters
-- **Photo & Page Editor:** Brightness, contrast, saturation, warmth, shadow fix, auto enhance, rotate, free crop, color-based background clean with strength slider, finger signature, text stamp, watermark, headers, and page numbers
-- **Form & ID tools:** Compress photos under 50 / 100 / 200 KB, auto 2-in-1 ID card sheet (with number masking), custom passport photo sheets (1–30 photos), eSCL printer scan, full-res camera scan, and multi-page scan to PDF
+**Photo, AI & Scanner Studio**
+- HP 589 Flatbed Scanner Studio (eSCL): live capabilities probe, scan region presets (A4, ID Card, 4×6, Letter), 150–600 DPI, Fast Preview, Auto-Crop, 2-step Glass ID Card, Direct Xerox, and multi-page PDF batch
+- AI Smart Document Scanner (auto-crop & clean) and 1-Tap Xerox
+- Interactive Drag & Auto Photo Paper Canvas (drag photos anywhere with center snap, resize, rotate, or Auto Fit)
+- AI Background Cutout (ML Kit Selfie Segmentation with smooth anti-aliased edges) and AI OCR (Hindi Devanagari + English)
+- Passport photo sheet (1–30 photos), Exam Photo & Sign KB shrink (20/50/100/200 KB), ID card front+back with number masking, finger signature, watermark, header, and page numbers
+- Full-page Web & Admit Card browser capture and direct URL download
 
-### Convenience & Modern UI
-- Animated Material UI with ripple/spring buttons, pulsing status indicator, dark mode, Hindi & English UI, Share / Open-with support, crash recovery, and **one-tap in-app GitHub update check**
+**Convenience**
+- Automatic session auto-save and restore when switching apps
+- Instant live Hindi/English switching, Dark/Light mode, and 4 color themes
 
-## What it can NOT do (yet)
-- Generative photo edits (such as changing clothes or AI face/style generation) are not included because they require heavy cloud/LLM models.
-
-## How to get the app on your phone (no computer needed)
-1. Open this repository on GitHub → **Releases** → **Aman Print (latest build)** (or tap **Check Update** inside the app).
-2. Download **AmanPrint.apk** and tap it to install (allow "install unknown apps" if Android asks).
-3. Every commit to `main` automatically builds a new APK via GitHub Actions. Because it uses a fixed signing key, updates install directly over the old version and keep your settings.
-
-## First-time printer setup (Hinglish)
-- **Home Wi-Fi:** Phone aur printer same Wi-Fi par hon → app kholein → **"Wi-Fi"** chunein. Printer apne aap mil jata hai; nahi mile toh header mein printer line par tap karke IP likhein.
-- **Wi-Fi Direct:** Printer ka Wi-Fi Direct network phone mein connect karein → app mein **"Wi-Fi Direct"** chunein (IP `192.168.223.1`). Dual-network ki wajah se aapka 5G/4G internet bhi chalta rahega.
-- **USB:** USB-OTG cable se printer jodein → **"USB OTG"** chunein → permission popup allow karein.
-
-## Project structure
-- `app/src/main/java/com/abhishek/smarttankpro/MainActivity.java` — Main UI, printing, scanning, AI/PDF, Web, and QR features
-- `app/src/main/java/com/abhishek/smarttankpro/PrintSheets.java` — Memory-safe JPEG print sheets and pure-Java PDF writer
-- `app/build.gradle` — Android config and libraries (PDFBox, ML Kit Segmentation & OCR, ZXing)
-- `.github/workflows/main.yml` — Automated APK build and GitHub Release publishing
-- `.github/aman-debug.keystore.b64` — Fixed debug signing key so updates install over old versions
+## How to install
+1. Open **Releases** → **Aman Print (latest build)** on GitHub.
+2. Download **AmanPrint.apk** and tap to install (uses a fixed debug signing key so updates install over older versions while keeping your settings).
