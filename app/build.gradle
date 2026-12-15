@@ -10,8 +10,13 @@ android {
         applicationId "com.abhishek.smarttankpro"
         minSdk 26
         targetSdk 34
-        versionCode 4
-        versionName "4.0"
+        versionCode 6
+        versionName "5.2"
+
+        // Real Android phones only (skips x86/x86_64 emulator libs to keep APK smaller)
+        ndk {
+            abiFilters 'armeabi-v7a', 'arm64-v8a'
+        }
     }
 
     signingConfigs {
@@ -50,9 +55,7 @@ android {
                 'META-INF/LICENSE.txt',
                 'META-INF/NOTICE',
                 'META-INF/NOTICE.txt',
-                'META-INF/*.SF',
-                'META-INF/*.DSA',
-                'META-INF/*.RSA'
+                'META-INF/*.kotlin_module'
             ]
         }
     }
@@ -62,9 +65,9 @@ dependencies {
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'com.google.android.material:material:1.12.0'
     implementation 'com.google.android.gms:play-services-mlkit-document-scanner:16.0.0'
-    implementation 'com.tom-roush:pdfbox-android:2.0.27.0'
     implementation 'com.google.mlkit:segmentation-selfie:16.0.0-beta6'
     implementation 'com.google.mlkit:text-recognition:16.0.1'
     implementation 'com.google.mlkit:text-recognition-devanagari:16.0.1'
-    implementation 'com.google.zxing:core:3.5.2'
+    implementation 'com.tom-roush:pdfbox-android:2.0.27.0'
+    implementation 'com.google.zxing:core:3.5.3'
 }
