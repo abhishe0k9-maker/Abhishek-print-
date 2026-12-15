@@ -153,6 +153,12 @@ public class MainActivity extends AppCompatActivity {
     private final Button[] accentBtns = new Button[4];
     private boolean printerConnected = false;
     private boolean manuallyDisconnected = false;
+    // v5.1 Auto-Save & Auto-Restore Workspace Session (survives app switch & OS process kill!)
+    private volatile boolean isRestoringState = false;
+    private int activeSessionKind = 0; // 0=none, 1=pdf, 2=bitmap
+    private String activeSessionLabel = "";
+    private Bitmap persistedBmpRef = null;
+    private final Object sessionFileLock = new Object();
 
     private ParcelFileDescriptor pdfFd;
     private PdfRenderer pdfRen;
@@ -370,26 +376,8 @@ public class MainActivity extends AppCompatActivity {
             connMode = savedInstanceState.getString("connMode", connMode);
             printerIp = savedInstanceState.getString("printerIp", printerIp);
             printerName = savedInstanceState.getString("printerName", printerName);
-            colorMode = savedInstanceState.getInt("colorMode", 0);
-            presetMode = savedInstanceState.getInt("presetMode", 0);
-            copyCount = savedInstanceState.getInt("copyCount", 1);
-            orientationMode = savedInstanceState.getInt("orientationMode", 0);
-            inkSaverOn = savedInstanceState.getBoolean("inkSaverOn", false);
-            collateCopies = savedInstanceState.getBoolean("collateCopies", true);
             darkUi = savedInstanceState.getBoolean("darkUi", darkUi);
             hindiUi = savedInstanceState.getBoolean("hindiUi", hindiUi);
-            editBright = savedInstanceState.getInt("editBright", 0);
-            editContrast = savedInstanceState.getInt("editContrast", 100);
-            editSat = savedInstanceState.getInt("editSat", 100);
-            editWarmth = savedInstanceState.getInt("editWarmth", 0);
-            bgCleanMode = savedInstanceState.getInt("bgCleanMode", 0);
-            rotationDeg = savedInstanceState.getInt("rotationDeg", 0);
-            watermarkText = savedInstanceState.getString("watermarkText", "");
-            headerFooterText = savedInstanceState.getString("headerFooterText", "");
-            pageNumEnabled = savedInstanceState.getBoolean("pageNumEnabled", false);
-            maskIdDigits = savedInstanceState.getBoolean("maskIdDigits", false);
-            lastLoadedUriStr = savedInstanceState.getString("lastLoadedUriStr", "");
-            curPage = savedInstanceState.getInt("curPage", 0);
         }
 
         try { PDFBoxResourceLoader.init(getApplicationContext()); } catch (Exception ignored) {}
@@ -405,15 +393,27 @@ public class MainActivity extends AppCompatActivity {
         autoSmartConnectPrinter();
         uiHandler.postDelayed(this::checkAppUpdateSilently, 2200);
 
-        if (!lastLoadedUriStr.isEmpty()) {
-            try { loadUri(Uri.parse(lastLoadedUriStr)); } catch (Exception ignored) {}
+        // Smart Session Restore vs New Incoming Share/View Intent
+        Uri incomingUri = extractIntentUri(getIntent());
+        boolean hasSavedSess = sp.getBoolean("sess_active", false);
+        String savedSessUri = sp.getString("sess_uri", "");
+        boolean restoredOk = false;
+
+        if (incomingUri != null && (!hasSavedSess || !incomingUri.toString().equals(savedSessUri))) {
+            handleIncomingIntent(getIntent());
+        } else if (hasSavedSess) {
+            restoredOk = restoreWorkspaceSession();
+            if (!restoredOk && incomingUri != null) {
+                handleIncomingIntent(getIntent());
+            }
+        } else if (incomingUri != null) {
+            handleIncomingIntent(getIntent());
         }
-        handleIncomingIntent(getIntent());
 
         if (sp.getBoolean("crashed_last", false)) {
             String recUri = sp.getString("last_uri", "");
             sp.edit().putBoolean("crashed_last", false).apply();
-            if (!recUri.isEmpty()) {
+            if (!restoredOk && !recUri.isEmpty() && rawBmp == null && pdfRen == null) {
                 new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
                         .setTitle(tr("Recover Previous File?", "पिछली फ़ाइल वापस लाएँ?"))
                         .setMessage(tr("Aman Print recovered from an unexpected close. Restore your last document?", "ऐप अचानक बंद हो गई थी। क्या पिछला डॉक्यूमेंट वापस खोलें?"))
@@ -425,31 +425,35 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    @Override protected void onPause() {
+        super.onPause();
+        saveWorkspaceSession();
+        if (pdfRen == null && rawBmp != null && rawBmp != persistedBmpRef) {
+            persistActiveBitmapAsync(rawBmp);
+        }
+    }
+
+    @Override protected void onStop() {
+        super.onStop();
+        saveWorkspaceSession();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if ((pdfRen != null || rawBmp != null) && workspaceBox != null && workspaceBox.getVisibility() != View.VISIBLE) {
+            setWorkspaceActive(true);
+            applyEditsToPreview();
+        }
+    }
+
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
+        saveWorkspaceSession();
         out.putString("connMode", connMode);
         out.putString("printerIp", printerIp);
         out.putString("printerName", printerName);
-        out.putInt("colorMode", colorMode);
-        out.putInt("presetMode", presetMode);
-        out.putInt("copyCount", copyCount);
-        out.putInt("orientationMode", orientationMode);
-        out.putBoolean("inkSaverOn", inkSaverOn);
-        out.putBoolean("collateCopies", collateCopies);
         out.putBoolean("darkUi", darkUi);
         out.putBoolean("hindiUi", hindiUi);
-        out.putInt("editBright", editBright);
-        out.putInt("editContrast", editContrast);
-        out.putInt("editSat", editSat);
-        out.putInt("editWarmth", editWarmth);
-        out.putInt("bgCleanMode", bgCleanMode);
-        out.putInt("rotationDeg", rotationDeg);
-        out.putString("watermarkText", watermarkText);
-        out.putString("headerFooterText", headerFooterText);
-        out.putBoolean("pageNumEnabled", pageNumEnabled);
-        out.putBoolean("maskIdDigits", maskIdDigits);
-        out.putString("lastLoadedUriStr", lastLoadedUriStr);
-        out.putInt("curPage", curPage);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -458,8 +462,8 @@ public class MainActivity extends AppCompatActivity {
         handleIncomingIntent(intent);
     }
 
-    private void handleIncomingIntent(Intent intent) {
-        if (intent == null) return;
+    private Uri extractIntentUri(Intent intent) {
+        if (intent == null) return null;
         String action = intent.getAction();
         Uri sharedUri = null;
         if (Intent.ACTION_SEND.equals(action)) {
@@ -470,11 +474,357 @@ public class MainActivity extends AppCompatActivity {
         } else if (Intent.ACTION_VIEW.equals(action)) {
             sharedUri = intent.getData();
         }
+        return sharedUri;
+    }
+
+    private void handleIncomingIntent(Intent intent) {
+        Uri sharedUri = extractIntentUri(intent);
         if (sharedUri != null) {
             pickTarget = 0;
             loadUri(sharedUri);
             Toast.makeText(this, tr("File loaded in Aman Print!", "फ़ाइल Aman Print में खुल गई!"), Toast.LENGTH_SHORT).show();
         }
+    }
+
+    // =========================================================================
+    // V5.1 AUTOMATIC WORKSPACE SESSION SAVE & INSTANT RESTORE
+    // Keeps PDF, Photo, Edits, Page Selection, Rotations & Print Settings alive
+    // even when switching apps or when Android kills background apps!
+    // =========================================================================
+    private File getSessionPdfFile() { return new File(getFilesDir(), "session_active.pdf"); }
+    private File getSessionImgFile() { return new File(getFilesDir(), "session_active.jpg"); }
+
+    private void persistActivePdfAsync(Uri srcUri) {
+        if (srcUri == null) return;
+        final Uri uriCopy = srcUri;
+        ioEx.execute(() -> {
+            synchronized (sessionFileLock) {
+                File tmp = new File(getFilesDir(), "session_active.pdf.tmp");
+                File dst = getSessionPdfFile();
+                try (InputStream is = getContentResolver().openInputStream(uriCopy);
+                     FileOutputStream fos = new FileOutputStream(tmp)) {
+                    if (is == null) return;
+                    byte[] buf = new byte[16384]; int r;
+                    while ((r = is.read(buf)) != -1) fos.write(buf, 0, r);
+                    fos.flush();
+                } catch (Exception e) {
+                    try { tmp.delete(); } catch (Exception ignored) {}
+                    return;
+                }
+                if (dst.exists()) dst.delete();
+                tmp.renameTo(dst);
+                File imgF = getSessionImgFile();
+                if (imgF.exists()) imgF.delete();
+            }
+        });
+    }
+
+    private void persistActiveBitmapAsync(Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) return;
+        persistedBmpRef = bmp;
+        final Bitmap snap = bmp;
+        ioEx.execute(() -> {
+            synchronized (sessionFileLock) {
+                File tmp = new File(getFilesDir(), "session_active.jpg.tmp");
+                File dst = getSessionImgFile();
+                try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                    if (snap.isRecycled()) return;
+                    snap.compress(Bitmap.CompressFormat.JPEG, 94, fos);
+                    fos.flush();
+                } catch (Exception e) {
+                    try { tmp.delete(); } catch (Exception ignored) {}
+                    return;
+                }
+                if (dst.exists()) dst.delete();
+                tmp.renameTo(dst);
+                File pdfF = getSessionPdfFile();
+                if (pdfF.exists()) pdfF.delete();
+            }
+        });
+    }
+
+    private void clearSavedWorkspaceSession() {
+        activeSessionKind = 0;
+        activeSessionLabel = "";
+        persistedBmpRef = null;
+        getSharedPreferences("aman_print_prefs", MODE_PRIVATE).edit()
+                .putBoolean("sess_active", false)
+                .remove("sess_uri")
+                .remove("sess_label")
+                .apply();
+        ioEx.execute(() -> {
+            synchronized (sessionFileLock) {
+                try { getSessionPdfFile().delete(); } catch (Exception ignored) {}
+                try { getSessionImgFile().delete(); } catch (Exception ignored) {}
+            }
+        });
+    }
+
+    private void saveWorkspaceSession() {
+        try {
+            SharedPreferences.Editor ed = getSharedPreferences("aman_print_prefs", MODE_PRIVATE).edit();
+            boolean hasDoc = (pdfRen != null || rawBmp != null);
+            ed.putBoolean("sess_active", hasDoc);
+            if (!hasDoc) {
+                ed.apply();
+                return;
+            }
+            int kind = (pdfRen != null) ? 1 : 2;
+            activeSessionKind = kind;
+            ed.putInt("sess_kind", kind);
+            ed.putString("sess_uri", lastLoadedUriStr != null ? lastLoadedUriStr : "");
+            ed.putString("sess_label", activeSessionLabel != null ? activeSessionLabel : (pageTxt != null ? pageTxt.getText().toString() : ""));
+            ed.putInt("sess_doc_kind", currentDocKind);
+            ed.putInt("sess_tab", currentTab);
+            ed.putInt("sess_cur_page", curPage);
+
+            // Serialize PDF page order, selection & per-page rotations
+            StringBuilder ordSb = new StringBuilder();
+            for (int i = 0; i < pageOrder.size(); i++) {
+                if (i > 0) ordSb.append(",");
+                ordSb.append(pageOrder.get(i));
+            }
+            StringBuilder selSb = new StringBuilder();
+            int si = 0;
+            for (int p : selectedPages) {
+                if (si++ > 0) selSb.append(",");
+                selSb.append(p);
+            }
+            StringBuilder rotSb = new StringBuilder();
+            int ri = 0;
+            for (Map.Entry<Integer, Integer> entry : pageRotations.entrySet()) {
+                if (entry.getValue() == null || entry.getValue() == 0) continue;
+                if (ri++ > 0) rotSb.append(",");
+                rotSb.append(entry.getKey()).append(":").append(entry.getValue());
+            }
+            ed.putString("sess_page_order", ordSb.toString());
+            ed.putString("sess_sel_pages", selSb.toString());
+            ed.putString("sess_page_rots", rotSb.toString());
+            ed.putString("sess_page_range", pageRangeEdit != null ? pageRangeEdit.getText().toString() : "");
+            ed.putString("sess_auto_range", autoRangeText != null ? autoRangeText : "");
+
+            // Print Setup state
+            ed.putInt("sess_colorMode", colorMode);
+            ed.putInt("sess_presetMode", presetMode);
+            ed.putInt("sess_copyCount", copyCount);
+            ed.putInt("sess_orientMode", orientationMode);
+            ed.putBoolean("sess_inkSaver", inkSaverOn);
+            ed.putBoolean("sess_collate", collateCopies);
+            ed.putBoolean("sess_rev", revCheck != null && revCheck.isChecked());
+            ed.putInt("sess_sizeIdx", sizeSp != null ? sizeSp.getSelectedItemPosition() : 0);
+            ed.putInt("sess_qualIdx", qualSp != null ? qualSp.getSelectedItemPosition() : 0);
+            ed.putInt("sess_scaleIdx", scaleSp != null ? scaleSp.getSelectedItemPosition() : 0);
+            ed.putInt("sess_marginIdx", marginSp != null ? marginSp.getSelectedItemPosition() : 0);
+            ed.putInt("sess_duplexIdx", duplexSp != null ? duplexSp.getSelectedItemPosition() : 0);
+            ed.putInt("sess_multiIdx", multiSp != null ? multiSp.getSelectedItemPosition() : 0);
+
+            // Studio Edits state
+            ed.putInt("sess_editBright", editBright);
+            ed.putInt("sess_editContrast", editContrast);
+            ed.putInt("sess_editSat", editSat);
+            ed.putInt("sess_editWarmth", editWarmth);
+            ed.putInt("sess_bgClean", bgCleanMode);
+            ed.putInt("sess_rotDeg", rotationDeg);
+            ed.putInt("sess_bgTol", bgTol);
+            ed.putBoolean("sess_shadowFix", shadowFixOn);
+            ed.putString("sess_watermark", watermarkText != null ? watermarkText : "");
+            ed.putString("sess_headerFooter", headerFooterText != null ? headerFooterText : "");
+            ed.putBoolean("sess_pageNum", pageNumEnabled);
+            ed.putBoolean("sess_maskId", maskIdDigits);
+            ed.apply();
+        } catch (Exception ignored) {}
+    }
+
+    private void syncAllControlsFromState(int sizeIdx, int qualIdx, int scaleIdx, int marginIdx, int duplexIdx, int multiIdx,
+                                          boolean revChecked, String pageRangeStr) {
+        isRestoringState = true;
+        try {
+            if (copyValTxt != null) copyValTxt.setText(String.valueOf(copyCount));
+            if (pageRangeEdit != null) pageRangeEdit.setText(pageRangeStr != null ? pageRangeStr : "");
+            if (inkSaverCheck != null) inkSaverCheck.setChecked(inkSaverOn);
+            if (collateCheck != null) collateCheck.setChecked(collateCopies);
+            if (revCheck != null) revCheck.setChecked(revChecked);
+            if (sizeSp != null && sizeIdx >= 0 && sizeIdx < sizeSp.getCount()) sizeSp.setSelection(sizeIdx, false);
+            if (qualSp != null && qualIdx >= 0 && qualIdx < qualSp.getCount()) qualSp.setSelection(qualIdx, false);
+            if (scaleSp != null && scaleIdx >= 0 && scaleIdx < scaleSp.getCount()) scaleSp.setSelection(scaleIdx, false);
+            if (marginSp != null && marginIdx >= 0 && marginIdx < marginSp.getCount()) marginSp.setSelection(marginIdx, false);
+            if (duplexSp != null && duplexIdx >= 0 && duplexIdx < duplexSp.getCount()) duplexSp.setSelection(duplexIdx, false);
+            if (multiSp != null && multiIdx >= 0 && multiIdx < multiSp.getCount()) multiSp.setSelection(multiIdx, false);
+            if (sbBright != null) sbBright.setProgress(Math.max(0, Math.min(200, editBright + 100)));
+            if (sbContrast != null) sbContrast.setProgress(Math.max(0, Math.min(150, editContrast - 50)));
+            if (sbSat != null) sbSat.setProgress(Math.max(0, Math.min(200, editSat)));
+            if (sbWarmth != null) sbWarmth.setProgress(Math.max(0, Math.min(100, editWarmth + 50)));
+            if (sbBgTol != null) sbBgTol.setProgress(Math.max(0, Math.min(180, bgTol - 20)));
+            refreshPresetUi();
+            refreshColorUi();
+            refreshOrientUi();
+            refreshBgBtnsUi();
+        } finally {
+            isRestoringState = false;
+        }
+    }
+
+    private boolean restoreWorkspaceSession() {
+        SharedPreferences sp = getSharedPreferences("aman_print_prefs", MODE_PRIVATE);
+        if (!sp.getBoolean("sess_active", false)) return false;
+        int kind = sp.getInt("sess_kind", 0);
+        String savedUri = sp.getString("sess_uri", "");
+        String savedLabel = sp.getString("sess_label", "");
+        int savedDocKind = sp.getInt("sess_doc_kind", kind == 1 ? 1 : 2);
+        int savedCurPage = sp.getInt("sess_cur_page", 0);
+
+        // Restore all print & studio state BEFORE rendering!
+        colorMode = sp.getInt("sess_colorMode", 0);
+        presetMode = sp.getInt("sess_presetMode", 0);
+        copyCount = Math.max(1, sp.getInt("sess_copyCount", 1));
+        orientationMode = sp.getInt("sess_orientMode", 0);
+        inkSaverOn = sp.getBoolean("sess_inkSaver", false);
+        collateCopies = sp.getBoolean("sess_collate", true);
+        boolean savedRev = sp.getBoolean("sess_rev", false);
+        int savedSize = sp.getInt("sess_sizeIdx", 0);
+        int savedQual = sp.getInt("sess_qualIdx", 0);
+        int savedScale = sp.getInt("sess_scaleIdx", 0);
+        int savedMargin = sp.getInt("sess_marginIdx", 0);
+        int savedDuplex = sp.getInt("sess_duplexIdx", 0);
+        int savedMulti = sp.getInt("sess_multiIdx", 0);
+
+        editBright = sp.getInt("sess_editBright", 0);
+        editContrast = sp.getInt("sess_editContrast", 100);
+        editSat = sp.getInt("sess_editSat", 100);
+        editWarmth = sp.getInt("sess_editWarmth", 0);
+        bgCleanMode = sp.getInt("sess_bgClean", 0);
+        rotationDeg = sp.getInt("sess_rotDeg", 0);
+        bgTol = sp.getInt("sess_bgTol", 92);
+        shadowFixOn = sp.getBoolean("sess_shadowFix", false);
+        watermarkText = sp.getString("sess_watermark", "");
+        headerFooterText = sp.getString("sess_headerFooter", "");
+        pageNumEnabled = sp.getBoolean("sess_pageNum", false);
+        maskIdDigits = sp.getBoolean("sess_maskId", false);
+        String savedRange = sp.getString("sess_page_range", "");
+        String savedAutoRange = sp.getString("sess_auto_range", "");
+        autoRangeText = savedAutoRange.isEmpty() ? null : savedAutoRange;
+
+        syncAllControlsFromState(savedSize, savedQual, savedScale, savedMargin, savedDuplex, savedMulti, savedRev, savedRange);
+
+        if (kind == 1) {
+            try {
+                ParcelFileDescriptor fd = null;
+                File localPdf = getSessionPdfFile();
+                if (localPdf.exists() && localPdf.length() > 0) {
+                    fd = ParcelFileDescriptor.open(localPdf, ParcelFileDescriptor.MODE_READ_ONLY);
+                } else if (!savedUri.isEmpty()) {
+                    fd = getContentResolver().openFileDescriptor(Uri.parse(savedUri), "r");
+                }
+                if (fd == null) return false;
+                closePdf();
+                synchronized (pdfLock) {
+                    pdfFd = fd;
+                    pdfRen = new PdfRenderer(pdfFd);
+                    totalPages = pdfRen.getPageCount();
+                }
+                if (totalPages <= 0) { closePdf(); return false; }
+
+                lastLoadedUriStr = savedUri;
+                activeSessionKind = 1;
+                activeSessionLabel = savedLabel;
+
+                // Restore page order
+                pageOrder.clear();
+                String ordRaw = sp.getString("sess_page_order", "");
+                if (!ordRaw.isEmpty()) {
+                    for (String tok : ordRaw.split(",")) {
+                        try {
+                            int p = Integer.parseInt(tok.trim());
+                            if (p >= 0 && p < totalPages) pageOrder.add(p);
+                        } catch (Exception ignored) {}
+                    }
+                }
+                if (pageOrder.isEmpty()) for (int i = 0; i < totalPages; i++) pageOrder.add(i);
+
+                // Restore selected pages
+                selectedPages.clear();
+                String selRaw = sp.getString("sess_sel_pages", "");
+                if (!selRaw.isEmpty()) {
+                    for (String tok : selRaw.split(",")) {
+                        try {
+                            int p = Integer.parseInt(tok.trim());
+                            if (p >= 0 && p < totalPages) selectedPages.add(p);
+                        } catch (Exception ignored) {}
+                    }
+                }
+                if (selectedPages.isEmpty()) selectedPages.addAll(pageOrder);
+
+                // Restore per-page rotations
+                pageRotations.clear();
+                String rotRaw = sp.getString("sess_page_rots", "");
+                if (!rotRaw.isEmpty()) {
+                    for (String tok : rotRaw.split(",")) {
+                        String[] kv = tok.split(":");
+                        if (kv.length == 2) {
+                            try {
+                                int k = Integer.parseInt(kv[0].trim());
+                                int v = Integer.parseInt(kv[1].trim());
+                                if (k >= 0 && k < totalPages && v != 0) pageRotations.put(k, v);
+                            } catch (Exception ignored) {}
+                        }
+                    }
+                }
+
+                // Restore range text again after closePdf() cleared autoRangeText
+                autoRangeText = savedAutoRange.isEmpty() ? null : savedAutoRange;
+                if (pageRangeEdit != null) pageRangeEdit.setText(savedRange);
+
+                int targetPg = Math.max(0, Math.min(totalPages - 1, savedCurPage));
+                allPagesBtn.setVisibility(View.VISIBLE);
+                allPagesBtn.setText("Pages (" + pageOrder.size() + ")");
+                clearDocBtn.setVisibility(View.VISIBLE);
+                zoomPreviewBtn.setVisibility(View.VISIBLE);
+                showPdfPage(targetPg);
+                buildPdfThumbnails();
+                updateEstBadge();
+                setWorkspaceActive(true);
+                updateCtaPulse(true);
+                updateSmartAutoBar(1);
+                refreshQuickSummaryChips();
+                return true;
+            } catch (Exception e) {
+                closePdf();
+                return false;
+            }
+        } else if (kind == 2) {
+            try {
+                Bitmap b = null;
+                File localImg = getSessionImgFile();
+                if (localImg.exists() && localImg.length() > 0) {
+                    b = BitmapFactory.decodeFile(localImg.getAbsolutePath());
+                }
+                if (b == null && !savedUri.isEmpty()) {
+                    b = decodeSampledBitmap(Uri.parse(savedUri), 2400);
+                }
+                if (b == null) return false;
+                closePdf();
+                totalPages = 1;
+                rawBmp = b;
+                persistedBmpRef = b;
+                previewBaseOf = null;
+                lastLoadedUriStr = savedUri;
+                activeSessionKind = 2;
+                activeSessionLabel = savedLabel.isEmpty() ? tr("Restored Document", "डॉक्यूमेंट तैयार") : savedLabel;
+                applyEditsToPreview();
+                setWorkspaceActive(true);
+                if (pageTxt != null) pageTxt.setText(activeSessionLabel);
+                if (clearDocBtn != null) clearDocBtn.setVisibility(View.VISIBLE);
+                if (zoomPreviewBtn != null) zoomPreviewBtn.setVisibility(View.VISIBLE);
+                updateEstBadge();
+                updateCtaPulse(true);
+                updateSmartAutoBar(savedDocKind > 0 ? savedDocKind : 2);
+                refreshQuickSummaryChips();
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+        return false;
     }
 
     @Override protected void onDestroy() {
@@ -958,9 +1308,11 @@ public class MainActivity extends AppCompatActivity {
         if (pageTxt != null) pageTxt.setText(tr("Tap below to open a file or scan", "फ़ाइल चुनने या स्कैन करने के लिए टैप करें"));
         updateEstBadge();
         updateCtaPulse(false);
+        clearSavedWorkspaceSession();
     }
 
     private void updateLoadedUiState(String label) {
+        activeSessionLabel = (label != null) ? label : "";
         setWorkspaceActive(true);
         if (pageTxt != null) pageTxt.setText(label);
         if (clearDocBtn != null) clearDocBtn.setVisibility(View.VISIBLE);
@@ -975,6 +1327,11 @@ public class MainActivity extends AppCompatActivity {
             else updateSmartAutoBar(2);
         }
         if (currentTab != 0) switchTab(0);
+        if (pdfRen == null && rawBmp != null) {
+            activeSessionKind = 2;
+            persistActiveBitmapAsync(rawBmp);
+        }
+        saveWorkspaceSession();
     }
 
     private Drawable makeVectorIcon(int type, int color) {
@@ -2544,6 +2901,7 @@ public class MainActivity extends AppCompatActivity {
         inkSaverCheck.setButtonTintList(ColorStateList.valueOf(Color.parseColor("#15803D")));
         inkSaverCheck.setPadding(dp(6), 0, 0, 0);
         inkSaverCheck.setOnCheckedChangeListener((b, chk) -> {
+            if (isRestoringState) return;
             inkSaverOn = chk;
             if (chk) qualSp.setSelection(1);
             updateEstBadge();
@@ -2553,7 +2911,10 @@ public class MainActivity extends AppCompatActivity {
         printSettingsContainer.addView(oriRow);
 
         AdapterView.OnItemSelectedListener livePrevListener = new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) { applyEditsToPreview(); refreshQuickSummaryChips(); }
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+                if (isRestoringState) return;
+                applyEditsToPreview(); refreshQuickSummaryChips();
+            }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         };
 
@@ -3420,6 +3781,9 @@ public class MainActivity extends AppCompatActivity {
     // LIVE WYSIWYG PAPER PREVIEW: Renders edited page on a realistic physical paper sheet with margins, punch holes & N-up grid!
     private void applyEditsToPreview() {
         if (rawBmp == null) return;
+        if (pdfRen == null && rawBmp != persistedBmpRef && !isRestoringState) {
+            persistActiveBitmapAsync(rawBmp);
+        }
         final Bitmap src = rawBmp;
         final int token = ++previewToken;
         final int multiIdx = (multiSp != null) ? multiSp.getSelectedItemPosition() : 0;
@@ -3905,12 +4269,24 @@ public class MainActivity extends AppCompatActivity {
             String mime = getContentResolver().getType(uri);
             if ((mime != null && mime.contains("pdf")) || uri.toString().toLowerCase(Locale.US).endsWith(".pdf")) {
                 closePdf();
-                ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(uri, "r");
+                ParcelFileDescriptor fd;
+                try {
+                    fd = getContentResolver().openFileDescriptor(uri, "r");
+                } catch (SecurityException permEx) {
+                    showCoolToast(tr("File permission expired — please re-select file", "फ़ाइल की अनुमति खत्म हो गई — कृपया फिर से चुनें"));
+                    return;
+                }
                 if (fd == null) return;
-                synchronized (pdfLock) {
-                    pdfFd = fd;
-                    pdfRen = new PdfRenderer(pdfFd);
-                    totalPages = pdfRen.getPageCount();
+                try {
+                    synchronized (pdfLock) {
+                        pdfFd = fd;
+                        pdfRen = new PdfRenderer(pdfFd);
+                        totalPages = pdfRen.getPageCount();
+                    }
+                } catch (SecurityException pwEx) {
+                    closePdf();
+                    promptPdfPasswordAndUnlock(uri);
+                    return;
                 }
                 pageOrder.clear();
                 pageRotations.clear();
@@ -3919,6 +4295,8 @@ public class MainActivity extends AppCompatActivity {
                     pageOrder.add(i);
                     selectedPages.add(i);
                 }
+                activeSessionKind = 1;
+                activeSessionLabel = "PDF (" + totalPages + " pages)";
                 allPagesBtn.setVisibility(View.VISIBLE);
                 allPagesBtn.setText("Pages (" + totalPages + ")");
                 clearDocBtn.setVisibility(View.VISIBLE);
@@ -3930,17 +4308,16 @@ public class MainActivity extends AppCompatActivity {
                 updateCtaPulse(true);
                 updateSmartAutoBar(1);
                 if (currentTab != 0) switchTab(0);
+                persistActivePdfAsync(uri);
+                saveWorkspaceSession();
                 showCoolToast(tr("PDF ready (" + totalPages + " pages) • Smart tools unlocked", totalPages + " पेज की PDF तैयार • स्मार्ट टूल्स चालू"));
             } else {
                 Bitmap b = decodeSampledBitmap(uri, 2400);
                 if (b == null) return;
                 if (pickTarget == 3) { pickTarget = 0; openPassportCustomDialog(b); return; }
-                closePdf(); totalPages = 1; rawBmp = b; resetEditsOnly(); applyEditsToPreview();
+                closePdf(); totalPages = 1; rawBmp = b; previewBaseOf = null; resetEditsOnly(); applyEditsToPreview();
                 updateLoadedUiState(tr("Photo Loaded — Tap preview to Zoom", "फ़ोटो लोड हुई — ज़ूम के लिए टैप करें"));
             }
-        } catch (SecurityException se) {
-            closePdf();
-            promptPdfPasswordAndUnlock(uri);
         } catch (OutOfMemoryError oom) {
             Toast.makeText(this, "Image too large! Try a smaller photo.", Toast.LENGTH_LONG).show();
         } catch (Exception e) {
@@ -7439,7 +7816,7 @@ public class MainActivity extends AppCompatActivity {
                 final String dlUrl = apkUrl;
                 uiHandler.post(() -> new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
                         .setTitle("Aman Print Update Check")
-                        .setMessage("Latest Release: " + relTitle + "\nUpdated: " + published + "\n\nInstalled: v5.0 (Direct install keeps all your settings!)")
+                        .setMessage("Latest Release: " + relTitle + "\nUpdated: " + published + "\n\nInstalled: v5.1 (Direct install keeps all your settings!)")
                         .setPositiveButton("Download APK", (d, w) -> {
                             try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(dlUrl))); } catch (Exception ignored) {}
                         })
