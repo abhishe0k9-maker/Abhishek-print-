@@ -353,6 +353,79 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    private void cleanupOldTempCacheFiles() {
+        ioEx.execute(() -> {
+            try {
+                File dir = new File(getCacheDir(), "camera");
+                if (!dir.exists() || !dir.isDirectory()) return;
+                File[] files = dir.listFiles();
+                if (files == null || files.length == 0) return;
+                long now = System.currentTimeMillis();
+                long maxAgeMs = 12L * 60L * 60L * 1000L; // 12 hours
+                Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+                long totalSize = 0L;
+                for (int i = 0; i < files.length; i++) {
+                    File f = files[i];
+                    if (f == null || !f.isFile()) continue;
+                    if (unlockedPdfFile != null && f.equals(unlockedPdfFile)) continue;
+                    String nm = f.getName();
+                    boolean isTemp = nm.startsWith("web_") || nm.startsWith("unlocked_") || nm.startsWith("scan_");
+                    if (!isTemp) continue;
+                    boolean tooOld = (now - f.lastModified()) > maxAgeMs;
+                    boolean overQuota = (i >= 3) && (totalSize > 20L * 1024L * 1024L);
+                    if (tooOld || overQuota) {
+                        try { f.delete(); } catch (Exception ignored) {}
+                    } else {
+                        totalSize += f.length();
+                    }
+                }
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private void destroyWebViewSafely(WebView wv) {
+        if (wv == null) return;
+        try {
+            wv.stopLoading();
+            wv.setWebViewClient(new WebViewClient());
+            wv.loadUrl("about:blank");
+            if (wv.getParent() instanceof ViewGroup) ((ViewGroup) wv.getParent()).removeView(wv);
+            wv.clearHistory();
+            wv.removeAllViews();
+            wv.destroy();
+        } catch (Throwable ignored) {}
+    }
+
+    private String getInstalledVersionName() {
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (pi != null && pi.versionName != null && !pi.versionName.trim().isEmpty()) {
+                return pi.versionName.trim();
+            }
+        } catch (Exception ignored) {}
+        return "5.2";
+    }
+
+    private long getInstalledUpdateTimeMs() {
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (pi != null) return pi.lastUpdateTime;
+        } catch (Exception ignored) {}
+        return 0L;
+    }
+
+    private long parseIsoUtcMillis(String iso) {
+        if (iso == null || iso.trim().isEmpty()) return 0L;
+        try {
+            SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+            sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+            Date d = sdf.parse(iso.trim());
+            return d != null ? d.getTime() : 0L;
+        } catch (Exception ignored) {
+            return 0L;
+        }
+    }
+
     private String tr(String en, String hi) { return hindiUi ? hi : en; }
 
     private <T extends TextView> T bindTr(T tv, String en, String hi) {
@@ -362,8 +435,10 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override protected void onCreate(Bundle savedInstanceState) {
+        try { WebView.enableSlowWholeDocumentDraw(); } catch (Throwable ignored) {}
         super.onCreate(savedInstanceState);
         setupCrashRecovery();
+        cleanupOldTempCacheFiles();
         SharedPreferences sp = getSharedPreferences("aman_print_prefs", MODE_PRIVATE);
         darkUi = sp.getBoolean("dark_ui", false);
         hindiUi = sp.getBoolean("hindi_ui", false);
@@ -3717,13 +3792,12 @@ public class MainActivity extends AppCompatActivity {
                         }
                     }
                 }
+                long relMs = parseIsoUtcMillis(published);
+                long instMs = getInstalledUpdateTimeMs();
                 SharedPreferences sp = getSharedPreferences("aman_print_prefs", MODE_PRIVATE);
                 String seenPub = sp.getString("seen_release_pub", "");
-                if (seenPub.isEmpty()) {
-                    sp.edit().putString("seen_release_pub", published).apply();
-                    return;
-                }
-                if (!published.isEmpty() && !published.equals(seenPub)) {
+                boolean newerThanInstall = (relMs > 0L && instMs > 0L) ? (relMs > instMs + 120000L) : (!seenPub.isEmpty() && !published.equals(seenPub));
+                if (newerThanInstall && !published.isEmpty() && !published.equals(seenPub)) {
                     pendingUpdateUrl = apkUrl;
                     sp.edit().putString("seen_release_pub", published).apply();
                     uiHandler.post(() -> {
@@ -3733,6 +3807,8 @@ public class MainActivity extends AppCompatActivity {
                             updateBannerBox.animate().alpha(1f).translationY(0f).setDuration(300).start();
                         }
                     });
+                } else if (seenPub.isEmpty() && !published.isEmpty()) {
+                    sp.edit().putString("seen_release_pub", published).apply();
                 }
             } catch (Exception ignored) {}
         });
@@ -5981,7 +6057,15 @@ public class MainActivity extends AppCompatActivity {
                                 .setNegativeButton("Keep File", null).show();
                     }
                 });
-            } catch (Exception e) {
+            } catch (OutOfMemoryError oom) {
+                System.gc();
+                uiHandler.post(() -> {
+                    progTxt.setText(tr("Low memory! Print fewer pages at once (e.g. 1-10 in Page Range).",
+                            "फोन मेमोरी कम पड़ गई! एक बार में कम पेज प्रिंट करें (जैसे 1-10)।"));
+                    if (startBtn != null) { startBtn.setEnabled(true); startBtn.setAlpha(1f); }
+                    if (cancelBtn != null) { cancelBtn.setEnabled(false); cancelBtn.setAlpha(0.45f); }
+                });
+            } catch (Throwable e) {
                 uiHandler.post(() -> {
                     progTxt.setText("Status: " + e.getMessage());
                     if (startBtn != null) { startBtn.setEnabled(true); startBtn.setAlpha(1f); }
@@ -6410,7 +6494,10 @@ public class MainActivity extends AppCompatActivity {
                     try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://" + printerIp))); } catch (Exception ignored) {}
                 })
                 .setPositiveButton("Close", null).create();
-        inkDlgRef[0].setOnDismissListener(d -> bindToWifiNetwork(false));
+        inkDlgRef[0].setOnDismissListener(d -> {
+            destroyWebViewSafely(wv);
+            bindToWifiNetwork(false);
+        });
         inkDlgRef[0].show();
         enableDialogKeyboard(inkDlgRef[0]);
     }
@@ -6464,7 +6551,10 @@ public class MainActivity extends AppCompatActivity {
                     try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception ignored) {}
                 })
                 .setPositiveButton("Close", null).create();
-        dlg.setOnDismissListener(d -> bindToWifiNetwork(false));
+        dlg.setOnDismissListener(d -> {
+            destroyWebViewSafely(wv);
+            bindToWifiNetwork(false);
+        });
         dlg.show();
         enableDialogKeyboard(dlg);
     }
@@ -7370,10 +7460,11 @@ public class MainActivity extends AppCompatActivity {
     private void runMlKitBackgroundCutout(int targetBgColor) {
         final Bitmap src = rawBmp;
         if (src == null) return;
-        Toast.makeText(this, "AI segmenting person... Please wait", Toast.LENGTH_SHORT).show();
+        showCoolToast(tr("AI smoothing person cutout...", "AI से स्मूथ बैकग्राउंड कटआउट हो रहा है..."));
 
         SelfieSegmenterOptions opts = new SelfieSegmenterOptions.Builder()
                 .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
+                .enableRawSizeMask()
                 .build();
         final Segmenter segmenter = Segmentation.getClient(opts);
         InputImage image = InputImage.fromBitmap(src, 0);
@@ -7383,11 +7474,26 @@ public class MainActivity extends AppCompatActivity {
                     try {
                         int w = src.getWidth(), h = src.getHeight();
                         int mw = mask.getWidth(), mh = mask.getHeight();
+                        if (mw <= 0 || mh <= 0) throw new Exception("Empty segmentation mask");
                         ByteBuffer buf = mask.getBuffer();
                         buf.rewind();
-                        float[] confs = new float[mw * mh];
-                        int nFloats = Math.min(confs.length, buf.remaining() / 4);
-                        for (int i = 0; i < nFloats; i++) confs[i] = buf.getFloat();
+                        float[] rawMask = new float[mw * mh];
+                        int nFloats = Math.min(rawMask.length, buf.remaining() / 4);
+                        for (int i = 0; i < nFloats; i++) rawMask[i] = buf.getFloat();
+
+                        // 3x3 Gaussian blur on compact raw mask (256x256) to eliminate staircase/jagged edges
+                        float[] smoothMask = new float[mw * mh];
+                        for (int my = 0; my < mh; my++) {
+                            int y0 = Math.max(0, my - 1), y2 = Math.min(mh - 1, my + 1);
+                            int r0 = y0 * mw, r1 = my * mw, r2 = y2 * mw;
+                            for (int mx = 0; mx < mw; mx++) {
+                                int x0 = Math.max(0, mx - 1), x2 = Math.min(mw - 1, mx + 1);
+                                float sum = rawMask[r0 + x0] + 2f * rawMask[r0 + mx] + rawMask[r0 + x2]
+                                        + 2f * rawMask[r1 + x0] + 4f * rawMask[r1 + mx] + 2f * rawMask[r1 + x2]
+                                        + rawMask[r2 + x0] + 2f * rawMask[r2 + mx] + rawMask[r2 + x2];
+                                smoothMask[r1 + mx] = sum * 0.0625f;
+                            }
+                        }
 
                         int[] pixels = new int[w * h];
                         src.getPixels(pixels, 0, w, 0, 0, w, h);
@@ -7395,16 +7501,35 @@ public class MainActivity extends AppCompatActivity {
                         int bgG = (targetBgColor >> 8) & 0xFF;
                         int bgB = targetBgColor & 0xFF;
 
+                        // Bilinear upsampling + smoothstep feathering for silky hair & shoulder edges
+                        float scaleX = (float) mw / Math.max(1, w);
+                        float scaleY = (float) mh / Math.max(1, h);
                         for (int y = 0; y < h; y++) {
-                            int my = Math.min(mh - 1, (y * mh) / h);
+                            float fy = Math.max(0f, Math.min(mh - 1.001f, (y + 0.5f) * scaleY - 0.5f));
+                            int iy0 = (int) fy;
+                            int iy1 = Math.min(mh - 1, iy0 + 1);
+                            float dy = fy - iy0;
+                            float invDy = 1f - dy;
                             int rowOff = y * w;
-                            int mRowOff = my * mw;
+                            int mRow0 = iy0 * mw;
+                            int mRow1 = iy1 * mw;
+
                             for (int x = 0; x < w; x++) {
-                                int mx = Math.min(mw - 1, (x * mw) / w);
-                                float c = confs[mRowOff + mx];
-                                // Smooth feathering between 0.25 and 0.78 for clean hair/shoulder edges
-                                float alpha = Math.max(0f, Math.min(1f, (c - 0.25f) / 0.53f));
-                                if (alpha < 0.995f) {
+                                float fx = Math.max(0f, Math.min(mw - 1.001f, (x + 0.5f) * scaleX - 0.5f));
+                                int ix0 = (int) fx;
+                                int ix1 = Math.min(mw - 1, ix0 + 1);
+                                float dx = fx - ix0;
+                                float c00 = smoothMask[mRow0 + ix0];
+                                float c10 = smoothMask[mRow0 + ix1];
+                                float c01 = smoothMask[mRow1 + ix0];
+                                float c11 = smoothMask[mRow1 + ix1];
+                                float top = c00 + (c10 - c00) * dx;
+                                float bot = c01 + (c11 - c01) * dx;
+                                float c = top * invDy + bot * dy;
+
+                                float t = Math.max(0f, Math.min(1f, (c - 0.28f) / 0.48f));
+                                float alpha = t * t * (3f - 2f * t); // Cubic smoothstep
+                                if (alpha < 0.996f) {
                                     int px = pixels[rowOff + x];
                                     int r = (px >> 16) & 0xFF, g = (px >> 8) & 0xFF, b = px & 0xFF;
                                     int nr = Math.round(r * alpha + bgR * (1f - alpha));
@@ -7422,9 +7547,10 @@ public class MainActivity extends AppCompatActivity {
                             bgCleanMode = 0;
                             refreshBgBtnsUi();
                             applyEditsToPreview();
-                            Toast.makeText(this, "AI Background replaced cleanly!", Toast.LENGTH_SHORT).show();
+                            showCoolToast(tr("Smooth AI Background applied!", "स्मूथ AI बैकग्राउंड लग गया!"));
                         });
-                    } catch (Exception e) {
+                    } catch (Throwable e) {
+                        if (e instanceof OutOfMemoryError) System.gc();
                         uiHandler.post(() -> Toast.makeText(this, "AI Cutout error: " + e.getMessage(), Toast.LENGTH_LONG).show());
                     } finally {
                         try { segmenter.close(); } catch (Exception ignored) {}
@@ -7593,15 +7719,27 @@ public class MainActivity extends AppCompatActivity {
         ctrlRow.addView(cleanBtn("Capture & Print", "#DCFCE7", "#166534", v -> {
             try {
                 int w = Math.max(1, wv.getWidth());
-                int h = Math.max(1, Math.min(wv.getHeight() * 3, Math.max(wv.getHeight(), Math.round(wv.getContentHeight() * wv.getScale()))));
-                Bitmap shot = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                int origH = Math.max(1, wv.getHeight());
+                int origScrollX = wv.getScrollX(), origScrollY = wv.getScrollY();
+                int contentH = Math.round(wv.getContentHeight() * wv.getScale());
+                int fullH = Math.max(origH, Math.min(8000, contentH > 0 ? contentH : origH));
+                wv.scrollTo(0, 0);
+                wv.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(fullH, View.MeasureSpec.EXACTLY));
+                wv.layout(0, 0, w, fullH);
+                Bitmap shot = Bitmap.createBitmap(w, fullH, Bitmap.Config.ARGB_8888);
                 Canvas canvas = new Canvas(shot);
                 canvas.drawColor(Color.WHITE);
                 wv.draw(canvas);
+                wv.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(origH, View.MeasureSpec.EXACTLY));
+                wv.layout(0, 0, w, origH);
+                wv.scrollTo(origScrollX, origScrollY);
                 closePdf(); totalPages = 1; rawBmp = shot; previewBaseOf = null; resetEditsOnly(); applyEditsToPreview();
                 updateLoadedUiState("Webpage Captured — Tap PRINT NOW or Save PDF");
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
-            } catch (Exception e) {
+            } catch (Throwable e) {
+                if (e instanceof OutOfMemoryError) System.gc();
                 Toast.makeText(this, "Capture failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
             }
         }));
@@ -7613,7 +7751,10 @@ public class MainActivity extends AppCompatActivity {
 
         dlgRef[0] = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
                 .setTitle("Web Print Browser").setView(box).setPositiveButton("Close", null).create();
-        dlgRef[0].setOnDismissListener(d -> bindToWifiNetwork(false));
+        dlgRef[0].setOnDismissListener(d -> {
+            destroyWebViewSafely(wv);
+            bindToWifiNetwork(false);
+        });
         dlgRef[0].show();
         enableDialogKeyboard(dlgRef[0]);
     }
@@ -7800,7 +7941,8 @@ public class MainActivity extends AppCompatActivity {
                 }
                 JSONObject json = new JSONObject(sb.toString());
                 String relTitle = json.optString("name", "Aman Print Latest");
-                String published = json.optString("published_at", "").replace("T", " ").replace("Z", "");
+                String rawPub = json.optString("published_at", "");
+                String publishedDisplay = rawPub.replace("T", " ").replace("Z", " UTC");
                 String pageUrl = json.optString("html_url", "https://github.com/abhishe0k9-maker/Abhishek-print-/releases");
                 String apkUrl = pageUrl;
                 JSONArray assets = json.optJSONArray("assets");
@@ -7814,13 +7956,43 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }
                 final String dlUrl = apkUrl;
-                uiHandler.post(() -> new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
-                        .setTitle("Aman Print Update Check")
-                        .setMessage("Latest Release: " + relTitle + "\nUpdated: " + published + "\n\nInstalled: v5.1 (Direct install keeps all your settings!)")
-                        .setPositiveButton("Download APK", (d, w) -> {
-                            try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(dlUrl))); } catch (Exception ignored) {}
-                        })
-                        .setNegativeButton("Close", null).show());
+                final String installedVer = getInstalledVersionName();
+                long relMs = parseIsoUtcMillis(rawPub);
+                long instMs = getInstalledUpdateTimeMs();
+                final boolean isNewer = (relMs > 0L && instMs > 0L) && (relMs > instMs + 120000L);
+                final String statusLine = isNewer
+                        ? tr("New build available! Tap Download APK to update.", "नया अपडेट उपलब्ध है! अपडेट करने के लिए Download APK दबाएँ।")
+                        : tr("You already have the latest build installed.", "आपके फोन में पहले से ही लेटेस्ट वर्ज़न इंस्टॉल है।");
+                final String btnLabel = isNewer ? tr("Download Update APK", "अपडेट APK डाउनलोड करें") : tr("Re-download APK", "फिर से डाउनलोड करें");
+
+                uiHandler.post(() -> {
+                    SheetBundle sbUpd = createModernSheet(
+                            tr("Aman Print Update Check", "ऐप अपडेट जाँच"),
+                            tr("Installed Version: v" + installedVer, "इंस्टॉल वर्ज़न: v" + installedVer), false);
+                    TextView badgeSt = new TextView(this);
+                    badgeSt.setText(statusLine);
+                    badgeSt.setTextSize(13); badgeSt.setTypeface(null, Typeface.BOLD);
+                    badgeSt.setTextColor(isNewer ? Color.parseColor("#15803D") : Color.parseColor("#1D4ED8"));
+                    badgeSt.setBackground(bg(isNewer ? Color.parseColor("#DCFCE7") : Color.parseColor("#DBEAFE"), 0, 0, 12));
+                    badgeSt.setPadding(dp(12), dp(10), dp(12), dp(10));
+                    sbUpd.body.addView(badgeSt);
+
+                    TextView det = new TextView(this);
+                    det.setText(tr("Latest Release: ", "लेटेस्ट रिलीज़: ") + relTitle + "\n"
+                            + tr("Published: ", "तारीख: ") + publishedDisplay + "\n\n"
+                            + tr("Direct APK install keeps all your printers, PIN & presets safe.", "सीधा इंस्टॉल करने से आपके प्रिंटर, PIN और प्रीसेट सुरक्षित रहेंगे।"));
+                    det.setTextSize(12);
+                    det.setTextColor(darkUi ? Color.parseColor("#CBD5E1") : Color.parseColor("#475569"));
+                    det.setPadding(dp(4), dp(12), dp(4), dp(4));
+                    sbUpd.body.addView(det);
+
+                    sbUpd.footer.setVisibility(View.VISIBLE);
+                    sbUpd.footer.addView(makeAccentCta(btnLabel, v -> {
+                        sbUpd.sheet.dismiss();
+                        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(dlUrl))); } catch (Exception ignored) {}
+                    }));
+                    sbUpd.sheet.show();
+                });
             } catch (Exception e) {
                 uiHandler.post(() -> Toast.makeText(this, "Update check failed (check internet): " + e.getMessage(), Toast.LENGTH_LONG).show());
             }
