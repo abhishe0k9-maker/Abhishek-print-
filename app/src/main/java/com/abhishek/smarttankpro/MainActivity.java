@@ -405,7 +405,7 @@ public class MainActivity extends AppCompatActivity {
                 return pi.versionName.trim();
             }
         } catch (Exception ignored) {}
-        return "5.3";
+        return "5.4";
     }
 
     private long getInstalledUpdateTimeMs() {
@@ -634,7 +634,7 @@ public class MainActivity extends AppCompatActivity {
         showEmptyHintPreview();
         refreshRecentBar();
         bindToWifiNetwork(false); // Keep 5G/4G internet free; printer sockets route directly via Wi-Fi
-        initDualNetworkCellular();
+        if ("Wi-Fi Direct".equals(connMode)) initDualNetworkCellular();
         startAutoDiscovery();
         autoSmartConnectPrinter();
         uiHandler.postDelayed(this::checkAppUpdateSilently, 2200);
@@ -2373,8 +2373,10 @@ public class MainActivity extends AppCompatActivity {
                 headerConnPill.setBackground(bg(connected ? Color.parseColor("#16A34A") : Color.parseColor("#DC2626"), 0, 0, 12));
                 headerConnPill.setTextColor(Color.WHITE);
             }
+            boolean isUsb = "USB OTG".equals(connMode);
+            String endpointLabel = isUsb ? tr("USB Cable", "USB केबल") : printerIp;
             if (statusTxt != null) {
-                statusTxt.setText(printerName + " (" + printerIp + ")" + (statusDetail != null && !statusDetail.isEmpty() ? (" • " + statusDetail) : ""));
+                statusTxt.setText(printerName + " (" + endpointLabel + ")" + (statusDetail != null && !statusDetail.isEmpty() ? (" • " + statusDetail) : ""));
             }
             if (printerStatusCard != null) {
                 printerStatusCard.setBackground(bg(
@@ -2384,12 +2386,14 @@ public class MainActivity extends AppCompatActivity {
             }
             if (printerLiveStatusTxt != null) {
                 printerLiveStatusTxt.setText(connected ? tr("● Connected — Ready to Print", "● प्रिंटर जुड़ा हुआ है — तैयार")
-                        : tr("● Disconnected — Offline", "● प्रिंटर डिस्कनेक्ट है"));
+                        : (isUsb ? tr("● Disconnected — USB Cable Not Found", "● प्रिंटर डिस्कनेक्ट है — USB केबल जोड़ें")
+                        : tr("● Disconnected — Printer Offline", "● प्रिंटर बंद या ऑफलाइन है")));
                 printerLiveStatusTxt.setTextColor(connected ? (darkUi ? Color.parseColor("#6EE7B7") : Color.parseColor("#047857"))
                         : (darkUi ? Color.parseColor("#FCA5A5") : Color.parseColor("#B91C1C")));
             }
             if (printerConnSubTxt != null) {
-                printerConnSubTxt.setText(printerName + " • " + connMode + " (" + printerIp + ")" + (statusDetail != null ? (" • " + statusDetail) : ""));
+                printerConnSubTxt.setText(printerName + " • " + connMode + (isUsb ? "" : (" (" + printerIp + ")"))
+                        + (statusDetail != null && !statusDetail.isEmpty() ? (" • " + statusDetail) : ""));
                 printerConnSubTxt.setTextColor(darkUi ? Color.parseColor("#CBD5E1") : Color.parseColor("#475569"));
             }
             if (connectToggleBtn != null) {
@@ -2515,7 +2519,7 @@ public class MainActivity extends AppCompatActivity {
 
         headerConnPill = new TextView(this);
         headerConnPill.setText(tr("Checking", "जाँच..."));
-        headerConnPill.setSingleLine(true); headerConnPill.setTextSize(11); headerConnPill.setTypeface(null, Typeface.BOLD);
+        headerConnPill.setSingleLine(true); headerConnPill.setTextSize(12); headerConnPill.setTypeface(null, Typeface.BOLD);
         headerConnPill.setTextColor(Color.WHITE);
         headerConnPill.setBackground(bg(Color.parseColor("#475569"), 0, 0, 12));
         headerConnPill.setPadding(dp(9), dp(4), dp(9), dp(4));
@@ -2657,7 +2661,7 @@ public class MainActivity extends AppCompatActivity {
 
         paperMetaTxt = new TextView(this);
         paperMetaTxt.setText("Live Paper Preview • A4 • Portrait • Full Color");
-        paperMetaTxt.setTextSize(11); paperMetaTxt.setTextColor(Color.parseColor("#64748B"));
+        paperMetaTxt.setTextSize(12); paperMetaTxt.setTextColor(Color.parseColor("#64748B"));
         paperMetaTxt.setPadding(0, dp(3), 0, dp(6));
         pCard.addView(paperMetaTxt);
 
@@ -2891,7 +2895,7 @@ public class MainActivity extends AppCompatActivity {
         for (int i = 0; i < 4; i++) {
             final int ai = i;
             Button ab = new Button(this);
-            ab.setText(acNames[i]); ab.setAllCaps(false); ab.setSingleLine(true); ab.setTextSize(11); ab.setTypeface(null, Typeface.BOLD);
+            ab.setText(acNames[i]); ab.setAllCaps(false); ab.setSingleLine(true); ab.setTextSize(12); ab.setTypeface(null, Typeface.BOLD);
             ab.setPadding(dp(4), 0, dp(4), 0); ab.setMinHeight(0); ab.setMinimumHeight(0); ab.setStateListAnimator(null);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(36), 1f);
             if (i < 3) lp.setMargins(0, 0, dp(6), 0);
@@ -3293,7 +3297,7 @@ public class MainActivity extends AppCompatActivity {
         for (int i = 0; i < 6; i++) {
             final int idx = i;
             Button bb = new Button(this);
-            bb.setText(bgNames[i]); bb.setAllCaps(false); bb.setSingleLine(true); bb.setTextSize(11); bb.setTypeface(null, Typeface.BOLD);
+            bb.setText(bgNames[i]); bb.setAllCaps(false); bb.setSingleLine(true); bb.setTextSize(12); bb.setTypeface(null, Typeface.BOLD);
             bb.setPadding(dp(4), 0, dp(4), 0); bb.setMinHeight(0); bb.setMinimumHeight(0);
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(36), 1f);
             if (i % 3 != 2) blp.setMargins(0, 0, dp(5), 0);
@@ -3468,7 +3472,7 @@ public class MainActivity extends AppCompatActivity {
         c.addView(t);
 
         TextView s = bindTr(new TextView(this), subEn, subHi);
-        s.setSingleLine(true); s.setTextSize(11);
+        s.setSingleLine(true); s.setTextSize(12);
         c.addView(s);
 
         Runnable applyTileTheme = () -> {
@@ -3807,31 +3811,43 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private boolean isStatusOnline(String st) {
+        if (st == null || st.trim().isEmpty()) return false;
+        String low = st.toLowerCase(Locale.US);
+        return !low.startsWith("offline") && !low.contains("disconnected") && !low.contains("not reachable") && !low.contains("wi-fi is off");
+    }
+
     private void autoSmartConnectPrinter() {
         if (manuallyDisconnected) { updatePrinterConnUi(false, tr("Disconnected", "डिस्कनेक्ट")); return; }
         checkUsb();
         if (usbPrinter != null) {
             connMode = "USB OTG";
-            uiHandler.post(() -> { badgeTxt.setText("USB"); refreshModeUi(); });
+            releaseDualNetworkCellular();
+            uiHandler.post(this::refreshModeUi);
             updatePrinterConnUi(true, "USB OTG (" + usbPrinter.getProductName() + ")");
             return;
         }
+        if ("USB OTG".equals(connMode)) {
+            updatePrinterConnUi(false, tr("USB Disconnected", "USB केबल नहीं जुड़ी"));
+            return;
+        }
         ioEx.execute(() -> {
-            String st = queryLivePrinterStatus(printerIp);
-            if (!st.startsWith("Offline")) {
+            String st = queryNetworkPrinterStatus(printerIp);
+            if (isStatusOnline(st)) {
                 updatePrinterConnUi(true, st);
                 return;
             }
-            String wdSt = queryLivePrinterStatus("192.168.223.1");
-            if (!wdSt.startsWith("Offline")) {
+            String wdSt = queryNetworkPrinterStatus("192.168.223.1");
+            if (isStatusOnline(wdSt)) {
                 printerIp = "192.168.223.1"; connMode = "Wi-Fi Direct";
+                initDualNetworkCellular();
                 getSharedPreferences("aman_print_prefs", MODE_PRIVATE).edit()
                         .putString("last_conn_mode", connMode).putString("last_printer_ip", printerIp).apply();
-                uiHandler.post(() -> { badgeTxt.setText("Direct"); refreshModeUi(); });
+                uiHandler.post(this::refreshModeUi);
                 updatePrinterConnUi(true, wdSt);
                 return;
             }
-            updatePrinterConnUi(false, "Offline");
+            updatePrinterConnUi(false, st);
             autoReconnectSavedPrinter();
         });
     }
@@ -3881,7 +3897,7 @@ public class MainActivity extends AppCompatActivity {
 
         TextView pctTv = new TextView(this);
         pctTv.setText(pct >= 0 ? (pct + "%") : "--");
-        pctTv.setTextSize(11); pctTv.setTypeface(null, Typeface.BOLD);
+        pctTv.setTextSize(12); pctTv.setTypeface(null, Typeface.BOLD);
         pctTv.setTextColor((pct >= 0 && pct <= 20) ? Color.parseColor("#DC2626") : Color.parseColor("#64748B"));
         col.addView(pctTv);
         return col;
@@ -3892,26 +3908,28 @@ public class MainActivity extends AppCompatActivity {
         if (printerLiveStatusTxt != null) printerLiveStatusTxt.setText(printerName + " (" + printerIp + ") • Checking live status...");
 
         ioEx.execute(() -> {
-            String liveSt = queryLivePrinterStatus(printerIp);
-            String xml = fetchPrinterXml("https://" + printerIp + "/DevMgmt/ConsumableConfigDyn.xml");
-            if (xml == null) xml = fetchPrinterXml("http://" + printerIp + "/DevMgmt/ConsumableConfigDyn.xml");
+            String liveSt = manuallyDisconnected ? tr("Manually disconnected", "डिस्कनेक्ट") : queryLivePrinterStatus(printerIp);
+            boolean isOnlineNow = !manuallyDisconnected && isStatusOnline(liveSt);
             int kPct = -1, cPct = -1, mPct = -1, yPct = -1;
-            if (xml != null) {
-                Matcher labelMatcher = Pattern.compile("<dd:ConsumableLabelCode>([^<]+)</dd:ConsumableLabelCode>").matcher(xml);
-                Matcher pctMatcher = Pattern.compile("<dd:ConsumablePercentageLevelRemaining>(\\d+)</dd:ConsumablePercentageLevelRemaining>").matcher(xml);
-                while (labelMatcher.find()) {
-                    String code = labelMatcher.group(1);
-                    int pct = pctMatcher.find() ? Integer.parseInt(pctMatcher.group(1)) : -1;
-                    if (code.contains("C")) cPct = pct;
-                    else if (code.contains("M")) mPct = pct;
-                    else if (code.contains("Y")) yPct = pct;
-                    else kPct = pct;
+            if (isOnlineNow && !"USB OTG".equals(connMode)) {
+                String xml = fetchPrinterXml("https://" + printerIp + "/DevMgmt/ConsumableConfigDyn.xml");
+                if (xml == null) xml = fetchPrinterXml("http://" + printerIp + "/DevMgmt/ConsumableConfigDyn.xml");
+                if (xml != null) {
+                    Matcher labelMatcher = Pattern.compile("<dd:ConsumableLabelCode>([^<]+)</dd:ConsumableLabelCode>").matcher(xml);
+                    Matcher pctMatcher = Pattern.compile("<dd:ConsumablePercentageLevelRemaining>(\\d+)</dd:ConsumablePercentageLevelRemaining>").matcher(xml);
+                    while (labelMatcher.find()) {
+                        String code = labelMatcher.group(1);
+                        int pct = pctMatcher.find() ? Integer.parseInt(pctMatcher.group(1)) : -1;
+                        if (code.contains("C")) cPct = pct;
+                        else if (code.contains("M")) mPct = pct;
+                        else if (code.contains("Y")) yPct = pct;
+                        else kPct = pct;
+                    }
                 }
             }
             final int fk = kPct, fc = cPct, fm = mPct, fy = yPct;
             uiHandler.post(() -> {
-                boolean online = !manuallyDisconnected && !liveSt.startsWith("Offline");
-                updatePrinterConnUi(online, manuallyDisconnected ? tr("Manually disconnected", "डिस्कनेक्ट") : liveSt);
+                updatePrinterConnUi(isOnlineNow, liveSt);
                 printerInkBox.removeAllViews();
                 printerInkBox.addView(makeVerticalInkBottle("Black", fk, Color.parseColor("#1E293B")));
                 printerInkBox.addView(makeVerticalInkBottle("Cyan", fc, Color.parseColor("#06B6D4")));
@@ -4489,26 +4507,33 @@ public class MainActivity extends AppCompatActivity {
 
     private void setMode(String m) {
         TransitionManager.beginDelayedTransition(rootBox, new AutoTransition().setDuration(160));
-        connMode = m; badgeTxt.setText(m.equals("Wi-Fi Direct") ? "Direct" : (m.equals("USB OTG") ? "USB" : "Wi-Fi")); refreshModeUi();
+        connMode = m;
+        manuallyDisconnected = false;
+        refreshModeUi();
         bindToWifiNetwork(false);
         if (m.equals("Wi-Fi Direct")) {
             printerIp = "192.168.223.1";
-            statusTxt.setText("Wi-Fi Direct: 192.168.223.1 — Tap for Printers");
-        } else if (m.equals("USB OTG")) {
-            checkUsb();
+            initDualNetworkCellular();
         } else {
-            statusTxt.setText("Home Wi-Fi: " + printerName + " (" + printerIp + ")");
+            releaseDualNetworkCellular();
+            if (m.equals("USB OTG")) checkUsb();
         }
         getSharedPreferences("aman_print_prefs", MODE_PRIVATE).edit()
                 .putString("last_conn_mode", connMode).putString("last_printer_ip", printerIp).apply();
+        refreshPrinterTabLive();
     }
 
     private void refreshModeUi() {
         String[] m = {"Wi-Fi", "Wi-Fi Direct", "USB OTG"};
         for (int i = 0; i < 3; i++) {
             boolean act = m[i].equals(connMode);
-            modeBtns[i].setBackground(bg(act ? Color.WHITE : Color.TRANSPARENT, 0, 0, 9));
-            modeBtns[i].setTextColor(act ? Color.parseColor("#0F5A9C") : Color.parseColor("#BAE6FD"));
+            if (modeBtns[i] != null) {
+                modeBtns[i].setBackground(bg(act ? Color.WHITE : Color.TRANSPARENT, 0, 0, 9));
+                modeBtns[i].setTextColor(act ? Color.parseColor("#0F5A9C") : Color.parseColor("#BAE6FD"));
+            }
+        }
+        if (badgeTxt != null) {
+            badgeTxt.setText("Wi-Fi Direct".equals(connMode) ? "Direct" : ("USB OTG".equals(connMode) ? "USB" : "Wi-Fi"));
         }
     }
 
@@ -4667,7 +4692,7 @@ public class MainActivity extends AppCompatActivity {
 
             TextView lbl = new TextView(this);
             lbl.setText((sel ? "✓ P" : "P") + (origIdx + 1));
-            lbl.setTextSize(11); lbl.setTypeface(null, Typeface.BOLD);
+            lbl.setTextSize(12); lbl.setTypeface(null, Typeface.BOLD);
             lbl.setTextColor(sel ? Color.parseColor("#15803D") : Color.parseColor("#94A3B8"));
             item.addView(lbl);
 
@@ -5498,7 +5523,7 @@ public class MainActivity extends AppCompatActivity {
         for (int i = 0; i < 4; i++) {
             final int idx = i;
             Button b = new Button(this);
-            b.setText(dpiLabels[i]); b.setAllCaps(false); b.setSingleLine(true); b.setTextSize(11); b.setTypeface(null, Typeface.BOLD);
+            b.setText(dpiLabels[i]); b.setAllCaps(false); b.setSingleLine(true); b.setTextSize(12); b.setTypeface(null, Typeface.BOLD);
             b.setPadding(dp(2), 0, dp(2), 0); b.setMinHeight(0); b.setMinimumHeight(0); b.setStateListAnimator(null);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(34), 1f);
             if (i < 3) lp.setMargins(0, 0, dp(5), 0);
@@ -5577,7 +5602,7 @@ public class MainActivity extends AppCompatActivity {
         TextView batchTitle = new TextView(this);
         batchTitle.setText(tr("Scanned Batch (" + scanBatchPages.size() + " page) — Change paper on glass & tap Scan Page for next!",
                 "स्कैन बैच (" + scanBatchPages.size() + " पेज) — अगला पेज ग्लास पर रखकर फिर स्कैन दबाएँ!"));
-        batchTitle.setTextSize(11); batchTitle.setTypeface(null, Typeface.BOLD);
+        batchTitle.setTextSize(12); batchTitle.setTypeface(null, Typeface.BOLD);
         batchTitle.setTextColor(darkUi ? Color.parseColor("#6EE7B7") : Color.parseColor("#15803D"));
         batchTitle.setPadding(0, 0, 0, dp(6));
         batchBar.addView(batchTitle);
@@ -6829,13 +6854,18 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void checkUsb() {
-        UsbManager um = (UsbManager) getSystemService(Context.USB_SERVICE);
-        if (um != null) {
-            for (UsbDevice d : um.getDeviceList().values()) {
-                if (d.getVendorId() == 1008 || d.getDeviceClass() == 7) { usbPrinter = d; statusTxt.setText("USB OTG Ready: " + d.getProductName()); return; }
+        usbPrinter = null;
+        try {
+            UsbManager um = (UsbManager) getSystemService(Context.USB_SERVICE);
+            if (um != null) {
+                for (UsbDevice d : um.getDeviceList().values()) {
+                    if (d.getVendorId() == 1008 || d.getDeviceClass() == 7) {
+                        usbPrinter = d;
+                        return;
+                    }
+                }
             }
-        }
-        if (connMode.equals("USB OTG")) statusTxt.setText("USB OTG: Connect USB-B to Type-C cable to HP Smart Tank 589");
+        } catch (Exception ignored) {}
     }
 
     // =========================================================================
@@ -6843,10 +6873,11 @@ public class MainActivity extends AppCompatActivity {
     // =========================================================================
 
     private void autoReconnectSavedPrinter() {
+        if ("USB OTG".equals(connMode) || manuallyDisconnected) return;
         ioEx.execute(() -> {
-            String st = queryLivePrinterStatus(printerIp);
-            if (!st.startsWith("Offline")) {
-                uiHandler.post(() -> statusTxt.setText(printerName + " (" + printerIp + ") • " + st));
+            String st = queryNetworkPrinterStatus(printerIp);
+            if (isStatusOnline(st)) {
+                updatePrinterConnUi(true, st);
                 return;
             }
             // Try saved printers list automatically
@@ -6854,22 +6885,31 @@ public class MainActivity extends AppCompatActivity {
             for (String entry : raw.split("\\|")) {
                 String[] parts = entry.split("=");
                 if (parts.length == 2) {
-                    String check = queryLivePrinterStatus(parts[1].trim());
-                    if (!check.startsWith("Offline")) {
+                    String check = queryNetworkPrinterStatus(parts[1].trim());
+                    if (isStatusOnline(check)) {
                         printerName = parts[0].trim();
                         printerIp = parts[1].trim();
                         getSharedPreferences("aman_print_prefs", MODE_PRIVATE).edit()
                                 .putString("last_printer_name", printerName).putString("last_printer_ip", printerIp).apply();
-                        uiHandler.post(() -> statusTxt.setText("Auto-Reconnected: " + printerName + " (" + printerIp + ") • " + check));
+                        updatePrinterConnUi(true, check);
                         return;
                     }
                 }
             }
+            updatePrinterConnUi(false, st);
         });
     }
 
     private String queryLivePrinterStatus(String ip) {
-        if (connMode.equals("USB OTG")) return usbPrinter != null ? "USB Ready" : "USB Disconnected";
+        if ("USB OTG".equals(connMode)) {
+            checkUsb();
+            return usbPrinter != null ? "USB Ready (" + usbPrinter.getProductName() + ")" : "Offline — USB Disconnected";
+        }
+        return queryNetworkPrinterStatus(ip);
+    }
+
+    private String queryNetworkPrinterStatus(String ip) {
+        if (findWifiNetwork() == null) return "Offline — Wi-Fi is OFF";
         String xml = fetchPrinterXml("https://" + ip + "/DevMgmt/ProductStatusDyn.xml");
         if (xml == null) xml = fetchPrinterXml("http://" + ip + "/DevMgmt/ProductStatusDyn.xml");
         if (xml != null) {
@@ -6926,7 +6966,7 @@ public class MainActivity extends AppCompatActivity {
         sb.body.addView(stView);
         ioEx.execute(() -> {
             String res = queryLivePrinterStatus(printerIp);
-            boolean ok = !res.startsWith("Offline");
+            boolean ok = isStatusOnline(res);
             uiHandler.post(() -> {
                 stView.setText("Live Status: " + res);
                 updatePrinterConnUi(ok, res);
