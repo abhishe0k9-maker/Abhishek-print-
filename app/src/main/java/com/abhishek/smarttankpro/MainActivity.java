@@ -32,6 +32,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.*;
+import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
@@ -159,6 +160,7 @@ public class MainActivity extends AppCompatActivity {
     private String activeSessionLabel = "";
     private Bitmap persistedBmpRef = null;
     private final Object sessionFileLock = new Object();
+    private long lastBackPressMs = 0L;
 
     private ParcelFileDescriptor pdfFd;
     private PdfRenderer pdfRen;
@@ -266,7 +268,7 @@ public class MainActivity extends AppCompatActivity {
                                     handled = true;
                                 }
                             } catch (Exception e) {
-                                showCoolToast("Scan load error: " + e.getMessage());
+                                showFriendlyErrorSheet("Scan Could Not Load", "स्कैन लोड नहीं हुआ", explainFriendlyError(e, "Could not open the scanned pages. Please try scanning again.", "स्कैन किया गया पेज खुल नहीं पाया। कृपया दोबारा स्कैन करें।"), e, () -> launchAiSmartScan(false));
                             }
                         }
                         if (handled && xeroxAfterScan) {
@@ -403,7 +405,7 @@ public class MainActivity extends AppCompatActivity {
                 return pi.versionName.trim();
             }
         } catch (Exception ignored) {}
-        return "5.2";
+        return "5.3";
     }
 
     private long getInstalledUpdateTimeMs() {
@@ -424,6 +426,175 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception ignored) {
             return 0L;
         }
+    }
+
+    // =========================================================================
+    // V5.3 FRIENDLY ERROR HANDLER (COPY ERROR DETAILS + TRY AGAIN) & ONBOARDING
+    // =========================================================================
+    private String explainFriendlyError(Throwable err, String fallbackEn, String fallbackHi) {
+        String raw = (err != null && err.getMessage() != null) ? err.getMessage() : "";
+        String low = raw.toLowerCase(Locale.US);
+        if (err instanceof OutOfMemoryError || low.contains("outofmemory")) {
+            return tr("Phone memory is low. Try a smaller photo or print fewer pages at once (e.g. 1-10).",
+                    "फोन की मेमोरी कम पड़ रही है। थोड़ी छोटी फ़ोटो चुनें या एक बार में कम पेज प्रिंट करें (जैसे 1-10)।");
+        }
+        if (low.contains("timeout") || low.contains("timed out") || low.contains("econnrefused")
+                || low.contains("enetunreach") || low.contains("ehostunreach") || low.contains("unknownhost")
+                || low.contains("connectexception") || low.contains("failed to connect") || low.contains("socket")) {
+            return tr("Could not connect to the printer or network. Check that your printer is ON and your phone is on the same Wi-Fi or Wi-Fi Direct.",
+                    "प्रिंटर या नेटवर्क से कनेक्शन नहीं हो पाया। जाँचें कि प्रिंटर चालू (ON) है और फोन उसी Wi-Fi या Wi-Fi Direct से जुड़ा है।");
+        }
+        if (low.contains("http 403") || low.contains("http 401")) {
+            return tr("The printer blocked this request. Open Printer tab → HP EWS & PIN to check WebScan/Security settings.",
+                    "प्रिंटर ने इस अनुरोध को रोक दिया। प्रिंटर टैब में HP EWS & PIN खोलकर WebScan/Security सेटिंग जाँचें।");
+        }
+        if (low.contains("http 409") || low.contains("http 503") || low.contains("busy")) {
+            return tr("Printer is busy right now. Wait a few seconds and tap Try Again.",
+                    "प्रिंटर अभी व्यस्त है। कुछ सेकंड रुककर फिर से कोशिश करें।");
+        }
+        if (low.contains("usb") && (low.contains("not connected") || low.contains("permission") || low.contains("interface"))) {
+            return tr("USB printer not ready. Check your USB OTG cable and allow the USB permission popup.",
+                    "USB प्रिंटर तैयार नहीं है। USB OTG केबल जाँचें और अनुमति वाले पॉपअप को Allow करें।");
+        }
+        if (low.contains("print rejected") || low.contains("ipp error")) {
+            return tr("Printer could not accept this job. Check paper tray, ink/door alerts, and Wi-Fi connection.",
+                    "प्रिंटर ने यह प्रिंट स्वीकार नहीं किया। पेपर ट्रे, ढक्कन/इंक अलर्ट और Wi-Fi कनेक्शन जाँचें।");
+        }
+        if (low.contains("permission") || low.contains("securityexception")) {
+            return tr("File access permission expired. Please select the file again.",
+                    "फ़ाइल पढ़ने की अनुमति खत्म हो गई है। कृपया फ़ाइल को दोबारा चुनें।");
+        }
+        return tr(fallbackEn, fallbackHi);
+    }
+
+    private void copyErrorDetailsToClipboard(String contextTitle, Throwable err) {
+        try {
+            String details = "Aman Print v" + getInstalledVersionName()
+                    + " | Android " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")"
+                    + " | Device: " + Build.MANUFACTURER + " " + Build.MODEL
+                    + " | Mode: " + connMode + " (" + printerIp + ")"
+                    + "\nArea: " + contextTitle
+                    + "\nError: " + (err != null ? (err.getClass().getSimpleName() + ": " + err.getMessage()) : "Unknown");
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("AmanPrint Error", details));
+                showCoolToast(tr("Error details copied! You can paste and share them.", "एरर की जानकारी कॉपी हो गई! अब आप इसे पेस्ट करके भेज सकते हैं।"));
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void showFriendlyErrorSheet(String titleEn, String titleHi, String friendlyMsg, Throwable err, Runnable retryAction) {
+        uiHandler.post(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            SheetBundle sb = createModernSheet(
+                    tr(titleEn, titleHi),
+                    tr("Something needs your attention", "कृपया नीचे दी गई जानकारी देखें"), false);
+
+            TextView msgTv = new TextView(this);
+            msgTv.setText(friendlyMsg);
+            msgTv.setTextSize(14); msgTv.setTypeface(null, Typeface.BOLD);
+            msgTv.setTextColor(darkUi ? Color.parseColor("#FCA5A5") : Color.parseColor("#991B1B"));
+            msgTv.setBackground(bg(darkUi ? Color.parseColor("#450A0A") : Color.parseColor("#FEF2F2"),
+                    Color.parseColor("#F87171"), dp(1), 14));
+            msgTv.setPadding(dp(14), dp(12), dp(14), dp(12));
+            sb.body.addView(msgTv);
+
+            if (err != null) {
+                TextView techTv = new TextView(this);
+                String shortTech = err.getClass().getSimpleName() + (err.getMessage() != null ? (": " + err.getMessage()) : "");
+                if (shortTech.length() > 180) shortTech = shortTech.substring(0, 180) + "...";
+                techTv.setText(tr("Technical detail: ", "तकनीकी जानकारी: ") + shortTech);
+                techTv.setTextSize(12);
+                techTv.setTextColor(darkUi ? Color.parseColor("#94A3B8") : Color.parseColor("#64748B"));
+                techTv.setPadding(dp(4), dp(10), dp(4), dp(4));
+                sb.body.addView(techTv);
+            }
+
+            sb.footer.setVisibility(View.VISIBLE);
+            Button copyBtn = cleanBtn(tr("Copy Error", "एरर कॉपी करें"), "#F1F5F9", "#0F172A", v -> copyErrorDetailsToClipboard(titleEn, err));
+            copyBtn.setLayoutParams(new LinearLayout.LayoutParams(0, dp(46), 1f));
+            sb.footer.addView(copyBtn);
+            gap(sb.footer, 8);
+            if (retryAction != null) {
+                sb.footer.addView(makeAccentCta(tr("Try Again", "फिर कोशिश करें"), v -> {
+                    sb.sheet.dismiss();
+                    retryAction.run();
+                }));
+            } else {
+                sb.footer.addView(makeAccentCta(tr("OK", "ठीक है"), v -> sb.sheet.dismiss()));
+            }
+            sb.sheet.show();
+        });
+    }
+
+    private void openOnboardingGuideSheet() {
+        if (isFinishing() || isDestroyed()) return;
+        SheetBundle sb = createModernSheet(
+                tr("Welcome to Aman Print!", "Aman Print में आपका स्वागत है!"),
+                tr("Print any PDF or photo in 3 simple steps", "3 आसान स्टेप में कोई भी PDF या फ़ोटो प्रिंट करें"), false);
+
+        sb.body.addView(makeModernOptionCard(
+                tr("1. Connect Your Printer", "1. अपना प्रिंटर जोड़ें"),
+                tr("Open the Printer tab and pick Wi-Fi, Wi-Fi Direct, or USB OTG.", "Printer टैब खोलें और Wi-Fi, Wi-Fi Direct या USB OTG चुनें।"),
+                7, "#DBEAFE", "#1D4ED8", v -> {
+                    getSharedPreferences("aman_print_prefs", MODE_PRIVATE).edit().putBoolean("onboarding_done", true).apply();
+                    sb.sheet.dismiss();
+                    switchTab(2);
+                }));
+        sb.body.addView(makeModernOptionCard(
+                tr("2. Open File or Scan", "2. फ़ाइल खोलें या स्कैन करें"),
+                tr("Tap 'Open PDF or Photo', AI Smart Scan, or share from WhatsApp.", "'PDF या फ़ोटो खोलें', AI स्कैन दबाएँ या WhatsApp से शेयर करें।"),
+                1, "#DCFCE7", "#15803D", v -> {
+                    getSharedPreferences("aman_print_prefs", MODE_PRIVATE).edit().putBoolean("onboarding_done", true).apply();
+                    sb.sheet.dismiss();
+                    switchTab(0);
+                }));
+        sb.body.addView(makeModernOptionCard(
+                tr("3. Preview & Tap PRINT NOW", "3. प्रीव्यू देखें और प्रिंट दबाएँ"),
+                tr("Check copies, double-sided (Duplex), or drag photos on paper, then print.", "कॉपी, डुप्लेक्स या कागज़ पर फ़ोटो सेट करके PRINT NOW दबाएँ।"),
+                6, "#EDE9FE", "#6D28D9", v -> {
+                    getSharedPreferences("aman_print_prefs", MODE_PRIVATE).edit().putBoolean("onboarding_done", true).apply();
+                    sb.sheet.dismiss();
+                }));
+
+        TextView privNote = new TextView(this);
+        privNote.setText(tr("No ads, no account needed. Your documents stay on your phone.",
+                "कोई विज्ञापन नहीं, कोई अकाउंट नहीं। आपकी फ़ाइलें आपके फोन में ही सुरक्षित रहती हैं।"));
+        privNote.setTextSize(12);
+        privNote.setTextColor(darkUi ? Color.parseColor("#94A3B8") : Color.parseColor("#475569"));
+        privNote.setPadding(dp(4), dp(6), dp(4), dp(4));
+        sb.body.addView(privNote);
+
+        sb.footer.setVisibility(View.VISIBLE);
+        sb.footer.addView(makeAccentCta(tr("Get Started", "शुरू करें"), v -> {
+            getSharedPreferences("aman_print_prefs", MODE_PRIVATE).edit().putBoolean("onboarding_done", true).apply();
+            sb.sheet.dismiss();
+        }));
+        sb.sheet.setOnDismissListener(d -> getSharedPreferences("aman_print_prefs", MODE_PRIVATE).edit().putBoolean("onboarding_done", true).apply());
+        sb.sheet.show();
+    }
+
+    private void setupBackPressProtection() {
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override public void handleOnBackPressed() {
+                if (currentTab != 0) {
+                    switchTab(0);
+                    return;
+                }
+                long now = System.currentTimeMillis();
+                if (now - lastBackPressMs < 2200L) {
+                    saveWorkspaceSession();
+                    setEnabled(false);
+                    finish();
+                } else {
+                    lastBackPressMs = now;
+                    boolean hasDoc = (pdfRen != null || rawBmp != null);
+                    showCoolToast(hasDoc
+                            ? tr("Press Back again to exit (your document is auto-saved)", "बाहर निकलने के लिए दोबारा बैक दबाएँ (आपकी फ़ाइल सेव है)")
+                            : tr("Press Back again to exit", "बाहर निकलने के लिए दोबारा बैक दबाएँ"));
+                }
+            }
+        });
     }
 
     private String tr(String en, String hi) { return hindiUi ? hi : en; }
@@ -483,6 +654,11 @@ public class MainActivity extends AppCompatActivity {
             }
         } else if (incomingUri != null) {
             handleIncomingIntent(getIntent());
+        }
+
+        setupBackPressProtection();
+        if (!sp.getBoolean("onboarding_done", false) && incomingUri == null && !restoredOk) {
+            uiHandler.postDelayed(this::openOnboardingGuideSheet, 480);
         }
 
         if (sp.getBoolean("crashed_last", false)) {
@@ -2269,8 +2445,9 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout top = new LinearLayout(this);
         top.setGravity(Gravity.CENTER_VERTICAL);
         ImageView logoImg = new ImageView(this);
-        logoImg.setImageBitmap(makeAmanLogoBitmap(dp(34)));
-        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        logoImg.setImageBitmap(makeAmanLogoBitmap(dp(36)));
+        logoImg.setContentDescription("Aman Print logo");
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(36), dp(36));
         logoLp.setMargins(0, 0, dp(10), 0); logoImg.setLayoutParams(logoLp);
         top.addView(logoImg);
 
@@ -2282,27 +2459,30 @@ public class MainActivity extends AppCompatActivity {
         top.addView(ttl);
 
         themeBtn = new Button(this);
-        themeBtn.setText("Dark"); themeBtn.setAllCaps(false); themeBtn.setSingleLine(true); themeBtn.setTextSize(11); themeBtn.setTypeface(null, Typeface.BOLD);
-        themeBtn.setTextColor(Color.WHITE); themeBtn.setBackground(makeRippleBg(Color.parseColor("#26FFFFFF"), 0, 0, 14, Color.parseColor("#44FFFFFF")));
-        themeBtn.setPadding(dp(10), dp(2), dp(10), dp(2)); themeBtn.setMinHeight(0); themeBtn.setMinimumHeight(0); themeBtn.setMinWidth(0); themeBtn.setMinimumWidth(0);
-        LinearLayout.LayoutParams thLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28));
+        themeBtn.setText("Dark"); themeBtn.setAllCaps(false); themeBtn.setSingleLine(true); themeBtn.setTextSize(12); themeBtn.setTypeface(null, Typeface.BOLD);
+        themeBtn.setContentDescription("Switch dark or light theme");
+        themeBtn.setTextColor(Color.WHITE); themeBtn.setBackground(makeRippleBg(Color.parseColor("#26FFFFFF"), 0, 0, 16, Color.parseColor("#44FFFFFF")));
+        themeBtn.setPadding(dp(12), dp(2), dp(12), dp(2)); themeBtn.setMinHeight(0); themeBtn.setMinimumHeight(0); themeBtn.setMinWidth(0); themeBtn.setMinimumWidth(0);
+        LinearLayout.LayoutParams thLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
         thLp.setMargins(0, 0, dp(6), 0); themeBtn.setLayoutParams(thLp);
         bounce(themeBtn); themeBtn.setOnClickListener(v -> toggleAppTheme());
         top.addView(themeBtn);
 
         langBtn = new Button(this);
-        langBtn.setText(hindiUi ? "EN" : "हिंदी"); langBtn.setAllCaps(false); langBtn.setSingleLine(true); langBtn.setTextSize(11); langBtn.setTypeface(null, Typeface.BOLD);
-        langBtn.setTextColor(Color.WHITE); langBtn.setBackground(makeRippleBg(Color.parseColor("#26FFFFFF"), 0, 0, 14, Color.parseColor("#44FFFFFF")));
-        langBtn.setPadding(dp(10), dp(2), dp(10), dp(2)); langBtn.setMinHeight(0); langBtn.setMinimumHeight(0); langBtn.setMinWidth(0); langBtn.setMinimumWidth(0);
-        LinearLayout.LayoutParams lnLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28));
+        langBtn.setText(hindiUi ? "EN" : "हिंदी"); langBtn.setAllCaps(false); langBtn.setSingleLine(true); langBtn.setTextSize(12); langBtn.setTypeface(null, Typeface.BOLD);
+        langBtn.setContentDescription("Switch English or Hindi language");
+        langBtn.setTextColor(Color.WHITE); langBtn.setBackground(makeRippleBg(Color.parseColor("#26FFFFFF"), 0, 0, 16, Color.parseColor("#44FFFFFF")));
+        langBtn.setPadding(dp(12), dp(2), dp(12), dp(2)); langBtn.setMinHeight(0); langBtn.setMinimumHeight(0); langBtn.setMinWidth(0); langBtn.setMinimumWidth(0);
+        LinearLayout.LayoutParams lnLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
         lnLp.setMargins(0, 0, dp(6), 0); langBtn.setLayoutParams(lnLp);
         bounce(langBtn); langBtn.setOnClickListener(v -> toggleLanguage());
         top.addView(langBtn);
 
         badgeTxt = new TextView(this);
-        badgeTxt.setText("Wi-Fi"); badgeTxt.setSingleLine(true); badgeTxt.setTextSize(10); badgeTxt.setTypeface(null, Typeface.BOLD);
+        badgeTxt.setText("Wi-Fi"); badgeTxt.setSingleLine(true); badgeTxt.setTextSize(12); badgeTxt.setTypeface(null, Typeface.BOLD);
+        badgeTxt.setContentDescription("Printer connection mode, tap to open Printer settings");
         badgeTxt.setTextColor(Color.parseColor("#0F172A")); badgeTxt.setBackground(bg(Color.parseColor("#E0F2FE"), 0, 0, 14));
-        badgeTxt.setPadding(dp(9), dp(4), dp(9), dp(4));
+        badgeTxt.setPadding(dp(10), dp(6), dp(10), dp(6));
         badgeTxt.setOnClickListener(v -> switchTab(2));
         top.addView(badgeTxt);
         hdr.addView(top);
@@ -2310,8 +2490,9 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout stRow = new LinearLayout(this);
         stRow.setOrientation(LinearLayout.HORIZONTAL);
         stRow.setGravity(Gravity.CENTER_VERTICAL);
+        stRow.setContentDescription("Printer status bar, tap to manage printer connection");
         stRow.setBackground(makeRippleBg(Color.parseColor("#1FFFFFFF"), 0, 0, 14, Color.parseColor("#33FFFFFF")));
-        stRow.setPadding(dp(10), dp(6), dp(10), dp(6));
+        stRow.setPadding(dp(12), dp(9), dp(12), dp(9));
         LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         stLp.setMargins(0, dp(8), 0, 0); stRow.setLayoutParams(stLp);
         bounce(stRow);
@@ -2319,7 +2500,7 @@ public class MainActivity extends AppCompatActivity {
 
         statusDot = new View(this);
         statusDot.setBackground(bg(Color.parseColor("#4ADE80"), 0, 0, 6));
-        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(9), dp(9));
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(10), dp(10));
         dotLp.setMargins(0, 0, dp(8), 0);
         statusDot.setLayoutParams(dotLp);
         stRow.addView(statusDot);
@@ -2328,16 +2509,16 @@ public class MainActivity extends AppCompatActivity {
         statusTxt = new TextView(this);
         statusTxt.setText(printerName + " (" + printerIp + ")");
         statusTxt.setSingleLine(true); statusTxt.setEllipsize(TextUtils.TruncateAt.END);
-        statusTxt.setTextSize(12); statusTxt.setTextColor(Color.parseColor("#F1F5F9"));
+        statusTxt.setTextSize(13); statusTxt.setTextColor(Color.parseColor("#F1F5F9"));
         statusTxt.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         stRow.addView(statusTxt);
 
         headerConnPill = new TextView(this);
         headerConnPill.setText(tr("Checking", "जाँच..."));
-        headerConnPill.setSingleLine(true); headerConnPill.setTextSize(10); headerConnPill.setTypeface(null, Typeface.BOLD);
+        headerConnPill.setSingleLine(true); headerConnPill.setTextSize(11); headerConnPill.setTypeface(null, Typeface.BOLD);
         headerConnPill.setTextColor(Color.WHITE);
         headerConnPill.setBackground(bg(Color.parseColor("#475569"), 0, 0, 12));
-        headerConnPill.setPadding(dp(8), dp(3), dp(8), dp(3));
+        headerConnPill.setPadding(dp(9), dp(4), dp(9), dp(4));
         LinearLayout.LayoutParams hcpLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         hcpLp.setMargins(dp(6), 0, 0, 0); headerConnPill.setLayoutParams(hcpLp);
         stRow.addView(headerConnPill);
@@ -2481,6 +2662,7 @@ public class MainActivity extends AppCompatActivity {
         pCard.addView(paperMetaTxt);
 
         previewImg = new ImageView(this);
+        previewImg.setContentDescription("Document print preview, tap to zoom");
         previewImg.setMinimumHeight(dp(230)); previewImg.setMaxHeight(dp(340)); previewImg.setAdjustViewBounds(true);
         previewImg.setBackground(bg(Color.parseColor("#E6ECF5"), Color.parseColor("#CBD5E1"), dp(1), 16));
         previewImg.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -2763,6 +2945,31 @@ public class MainActivity extends AppCompatActivity {
         histCard.addView(printerHistoryBox);
         printerRoot.addView(histCard);
 
+        // V5.3 About, Version, Privacy & Help Card (In-App Transparency)
+        LinearLayout aboutCard = card();
+        aboutCard.addView(bindTr(secTitle("About & Privacy"), "About & Privacy", "ऐप जानकारी व प्राइवेसी"));
+
+        TextView verTv = new TextView(this);
+        verTv.setText("Aman Print v" + getInstalledVersionName() + " • " + tr("No ads, no account", "कोई विज्ञापन नहीं, कोई अकाउंट नहीं"));
+        verTv.setTextSize(13); verTv.setTypeface(null, Typeface.BOLD);
+        verTv.setTextColor(Color.parseColor("#0F172A"));
+        aboutCard.addView(verTv);
+
+        TextView privTv = bindTr(new TextView(this),
+                "Your PDFs, photos and scans stay on your phone and are never uploaded to any Aman Print server. Optional AI tools (Smart Scan, Cutout, OCR) use on-device Google ML Kit.",
+                "आपकी PDF, फ़ोटो और स्कैन आपके फोन में ही रहते हैं और किसी Aman Print सर्वर पर अपलोड नहीं होते। वैकल्पिक AI टूल्स फोन पर Google ML Kit से चलते हैं।");
+        privTv.setTextSize(12); privTv.setTag("sub_text");
+        privTv.setTextColor(Color.parseColor("#64748B"));
+        privTv.setPadding(0, dp(4), 0, dp(10));
+        aboutCard.addView(privTv);
+
+        LinearLayout helpRow = new LinearLayout(this);
+        helpRow.addView(bindTr(iconTile("3-Step Guide", 1, "#DBEAFE", "#1D4ED8", v -> openOnboardingGuideSheet()), "3-Step Guide", "3-स्टेप गाइड"));
+        gap(helpRow, 8);
+        helpRow.addView(bindTr(iconTile("Printer Help", 7, "#DCFCE7", "#15803D", v -> openHelpAndCleaningDialog()), "Printer Help", "प्रिंटर मदद"));
+        aboutCard.addView(helpRow);
+        printerRoot.addView(aboutCard);
+
         outerRoot.addView(tabContainer);
 
         // 3. FLOATING PRINT ACTION BAR (Visible ONLY when a document is loaded!)
@@ -2817,14 +3024,16 @@ public class MainActivity extends AppCompatActivity {
             LinearLayout item = new LinearLayout(this);
             item.setOrientation(LinearLayout.VERTICAL);
             item.setGravity(Gravity.CENTER);
+            item.setContentDescription(navTitles[i] + " tab");
+            item.setMinimumHeight(dp(48));
             item.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             LinearLayout pill = new LinearLayout(this);
             pill.setGravity(Gravity.CENTER);
-            pill.setPadding(dp(22), dp(5), dp(22), dp(5));
+            pill.setPadding(dp(22), dp(6), dp(22), dp(6));
             ImageView ic = new ImageView(this);
             ic.setImageDrawable(makeVectorIcon(navIconIds[i], Color.parseColor("#64748B")));
-            ic.setLayoutParams(new LinearLayout.LayoutParams(dp(20), dp(20)));
+            ic.setLayoutParams(new LinearLayout.LayoutParams(dp(21), dp(21)));
             pill.addView(ic);
             item.addView(pill);
 
@@ -2832,7 +3041,7 @@ public class MainActivity extends AppCompatActivity {
             lblTv.setText(navTitles[i]);
             lblTv.setGravity(Gravity.CENTER);
             lblTv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            lblTv.setTextSize(11); lblTv.setTypeface(null, Typeface.BOLD);
+            lblTv.setTextSize(12); lblTv.setTypeface(null, Typeface.BOLD);
             lblTv.setPadding(0, dp(2), 0, 0);
             item.addView(lblTv);
 
@@ -3280,9 +3489,10 @@ public class MainActivity extends AppCompatActivity {
 
     private Button makeThemedShortcutPill(String en, String hi, String lightBg, String lightFg, String darkBg, String darkFg, View.OnClickListener l) {
         Button b = bindTr(new Button(this), en, hi);
-        b.setAllCaps(false); b.setSingleLine(true); b.setTextSize(12); b.setTypeface(null, Typeface.BOLD);
-        b.setPadding(dp(14), 0, dp(14), 0); b.setMinHeight(0); b.setMinimumHeight(0); b.setMinWidth(0); b.setMinimumWidth(0); b.setStateListAnimator(null);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+        b.setAllCaps(false); b.setSingleLine(true); b.setTextSize(13); b.setTypeface(null, Typeface.BOLD);
+        b.setContentDescription(en);
+        b.setPadding(dp(15), 0, dp(15), 0); b.setMinHeight(0); b.setMinimumHeight(0); b.setMinWidth(0); b.setMinimumWidth(0); b.setStateListAnimator(null);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42));
         lp.setMargins(0, 0, dp(7), 0); b.setLayoutParams(lp);
         Runnable applyPillTheme = () -> {
             int bgCol = Color.parseColor(darkUi ? darkBg : lightBg);
@@ -3413,11 +3623,12 @@ public class MainActivity extends AppCompatActivity {
 
     private Button makeMagicPill(String label, String bgHex, String fgHex, View.OnClickListener l) {
         Button b = new Button(this);
-        b.setText(label); b.setAllCaps(false); b.setSingleLine(true); b.setTextSize(12); b.setTypeface(null, Typeface.BOLD);
+        b.setText(label); b.setAllCaps(false); b.setSingleLine(true); b.setTextSize(13); b.setTypeface(null, Typeface.BOLD);
+        b.setContentDescription(label);
         b.setTextColor(Color.parseColor(fgHex));
-        b.setBackground(makeRippleBg(Color.parseColor(bgHex), 0, 0, 18, Color.parseColor("#22000000")));
-        b.setPadding(dp(14), 0, dp(14), 0); b.setMinHeight(0); b.setMinimumHeight(0); b.setMinWidth(0); b.setMinimumWidth(0); b.setStateListAnimator(null);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+        b.setBackground(makeRippleBg(Color.parseColor(bgHex), 0, 0, 20, Color.parseColor("#22000000")));
+        b.setPadding(dp(15), 0, dp(15), 0); b.setMinHeight(0); b.setMinimumHeight(0); b.setMinWidth(0); b.setMinimumWidth(0); b.setStateListAnimator(null);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42));
         lp.setMargins(0, 0, dp(7), 0); b.setLayoutParams(lp);
         bounce(b); b.setOnClickListener(l);
         return b;
@@ -3473,10 +3684,11 @@ public class MainActivity extends AppCompatActivity {
 
         TextView sub = bindTr(new TextView(this), subEn, subHi);
         sub.setSingleLine(true); sub.setEllipsize(TextUtils.TruncateAt.END);
-        sub.setTextSize(11);
+        sub.setTextSize(12);
         sub.setTag("sub_text");
         sub.setTextColor(darkUi ? Color.parseColor("#94A3B8") : Color.parseColor("#64748B"));
         c.addView(sub);
+        c.setContentDescription(titleEn + " - " + subEn);
 
         bounce(c);
         c.setOnClickListener(l);
@@ -3816,10 +4028,11 @@ public class MainActivity extends AppCompatActivity {
 
     private Button makeSmallChip(String text, String bgHex, String fgHex, View.OnClickListener l) {
         Button b = new Button(this);
-        b.setText(text); b.setAllCaps(false); b.setSingleLine(true); b.setTextSize(11); b.setTypeface(null, Typeface.BOLD);
-        b.setTextColor(Color.parseColor(fgHex)); b.setBackground(bg(Color.parseColor(bgHex), 0, 0, 9));
-        b.setPadding(dp(8), dp(4), dp(8), dp(4)); b.setMinHeight(0); b.setMinimumHeight(0); b.setMinWidth(0); b.setMinimumWidth(0);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28));
+        b.setText(text); b.setAllCaps(false); b.setSingleLine(true); b.setTextSize(12); b.setTypeface(null, Typeface.BOLD);
+        b.setContentDescription(text);
+        b.setTextColor(Color.parseColor(fgHex)); b.setBackground(bg(Color.parseColor(bgHex), 0, 0, 11));
+        b.setPadding(dp(11), dp(4), dp(11), dp(4)); b.setMinHeight(0); b.setMinimumHeight(0); b.setMinWidth(dp(36)); b.setMinimumWidth(dp(36));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
         lp.setMargins(dp(5), 0, 0, 0); b.setLayoutParams(lp);
         b.setOnClickListener(l);
         return b;
@@ -4178,21 +4391,23 @@ public class MainActivity extends AppCompatActivity {
     private Button iconTile(String t, int iconId, String bgHex, String fgHex, View.OnClickListener l) {
         Button b = new Button(this);
         b.setText(t); b.setAllCaps(false); b.setSingleLine(true); b.setTextSize(13); b.setTypeface(null, Typeface.BOLD);
+        b.setContentDescription(t);
         int fg = Color.parseColor(fgHex);
         b.setTextColor(fg); b.setBackground(makeRippleBg(Color.parseColor(bgHex), 0, 0, 14, Color.parseColor("#220F5A9C")));
         b.setCompoundDrawablesWithIntrinsicBounds(makeVectorIcon(iconId, fg), null, null, null);
         b.setCompoundDrawablePadding(dp(6));
         b.setPadding(dp(10), 0, dp(10), 0); b.setMinHeight(0); b.setMinimumHeight(0); b.setStateListAnimator(null);
-        b.setLayoutParams(new LinearLayout.LayoutParams(0, dp(46), 1f));
+        b.setLayoutParams(new LinearLayout.LayoutParams(0, dp(48), 1f));
         bounce(b); b.setOnClickListener(l); return b;
     }
 
     private Button cleanBtn(String t, String bgHex, String fgHex, View.OnClickListener l) {
         Button b = new Button(this);
-        b.setText(t); b.setAllCaps(false); b.setSingleLine(true); b.setTextSize(12); b.setTypeface(null, Typeface.BOLD);
-        b.setTextColor(Color.parseColor(fgHex)); b.setBackground(makeRippleBg(Color.parseColor(bgHex), 0, 0, 11, Color.parseColor("#22000000")));
-        b.setPadding(dp(6), 0, dp(6), 0); b.setMinHeight(0); b.setMinimumHeight(0); b.setStateListAnimator(null);
-        b.setLayoutParams(new LinearLayout.LayoutParams(0, dp(38), 1f));
+        b.setText(t); b.setAllCaps(false); b.setSingleLine(true); b.setTextSize(13); b.setTypeface(null, Typeface.BOLD);
+        b.setContentDescription(t);
+        b.setTextColor(Color.parseColor(fgHex)); b.setBackground(makeRippleBg(Color.parseColor(bgHex), 0, 0, 12, Color.parseColor("#22000000")));
+        b.setPadding(dp(8), 0, dp(8), 0); b.setMinHeight(0); b.setMinimumHeight(0); b.setStateListAnimator(null);
+        b.setLayoutParams(new LinearLayout.LayoutParams(0, dp(44), 1f));
         bounce(b); b.setOnClickListener(l); return b;
     }
 
@@ -4397,7 +4612,7 @@ public class MainActivity extends AppCompatActivity {
         } catch (OutOfMemoryError oom) {
             Toast.makeText(this, "Image too large! Try a smaller photo.", Toast.LENGTH_LONG).show();
         } catch (Exception e) {
-            Toast.makeText(this, "Error: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+            showFriendlyErrorSheet("Could Not Open File", "फ़ाइल नहीं खुल पाई", explainFriendlyError(e, "This file could not be opened. Check if it is damaged or select it again.", "यह फ़ाइल खुल नहीं सकी। कृपया जाँचें कि फ़ाइल सही है या दोबारा चुनें।"), e, null);
         }
     }
 
@@ -4782,7 +4997,7 @@ public class MainActivity extends AppCompatActivity {
                 Bitmap b = decodeSampledBitmap(uri, 2200);
                 if (b != null) smartSplitSingleSource(b);
             }
-        } catch (Exception e) { Toast.makeText(this, "ID Error: " + e.getMessage(), Toast.LENGTH_SHORT).show(); }
+        } catch (Exception e) { showFriendlyErrorSheet("ID Card Error", "ID कार्ड नहीं बन पाया", explainFriendlyError(e, "Could not read this ID file. Please pick a clear photo or PDF.", "यह ID फ़ाइल पढ़ी नहीं जा सकी। कृपया साफ़ फ़ोटो या PDF चुनें।"), e, null); }
     }
 
     private Bitmap renderSinglePdfPage(PdfRenderer ren, int idx) {
@@ -4892,7 +5107,7 @@ public class MainActivity extends AppCompatActivity {
                 idBack = autoTrimWhitespace(b);
                 buildIdSheet();
             }
-        } catch (Exception e) { Toast.makeText(this, "Error: " + e.getMessage(), Toast.LENGTH_SHORT).show(); }
+        } catch (Exception e) { showFriendlyErrorSheet("Could Not Open File", "फ़ाइल नहीं खुल पाई", explainFriendlyError(e, "This file could not be opened. Check if it is damaged or select it again.", "यह फ़ाइल खुल नहीं सकी। कृपया जाँचें कि फ़ाइल सही है या दोबारा चुनें।"), e, null); }
     }
 
     private Bitmap autoTrimWhitespace(Bitmap src) {
@@ -5078,7 +5293,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void saveCurrentAsJpg() {
         Bitmap bmp = applyAllEdits(rawBmp);
-        if (bmp == null) { Toast.makeText(this, "Pehle file chunein ya scan karein!", Toast.LENGTH_SHORT).show(); return; }
+        if (bmp == null) { showCoolToast(tr("Open a file or scan first!", "पहले कोई फ़ाइल खोलें या स्कैन करें!")); return; }
         try {
             String name = "AmanPrint_" + System.currentTimeMillis() + ".jpg";
             ContentValues cv = new ContentValues();
@@ -5088,12 +5303,12 @@ public class MainActivity extends AppCompatActivity {
             if (uri == null) throw new Exception("Storage error");
             try (OutputStream os = getContentResolver().openOutputStream(uri)) { bmp.compress(Bitmap.CompressFormat.JPEG, 95, os); }
             Toast.makeText(this, "Saved in Gallery: Pictures/AmanPrint/" + name, Toast.LENGTH_LONG).show();
-        } catch (Exception e) { Toast.makeText(this, "Save failed: " + e.getMessage(), Toast.LENGTH_SHORT).show(); }
+        } catch (Exception e) { showFriendlyErrorSheet("Could Not Save Photo", "फ़ोटो सेव नहीं हुई", explainFriendlyError(e, "Could not save photo to Gallery. Check phone storage space.", "गैलरी में फ़ोटो सेव नहीं हो सकी। फोन स्टोरेज जाँचें।"), e, this::saveCurrentAsJpg); }
     }
 
     private void saveCurrentAsPdf() {
         Bitmap bmp = applyAllEdits(rawBmp);
-        if (bmp == null) { Toast.makeText(this, "Pehle file chunein ya scan karein!", Toast.LENGTH_SHORT).show(); return; }
+        if (bmp == null) { showCoolToast(tr("Open a file or scan first!", "पहले कोई फ़ाइल खोलें या स्कैन करें!")); return; }
         PdfDocument doc = new PdfDocument();
         try {
             PdfDocument.Page pg = doc.startPage(new PdfDocument.PageInfo.Builder(595, 842, 1).create());
@@ -5112,7 +5327,7 @@ public class MainActivity extends AppCompatActivity {
                 try (FileOutputStream fos = new FileOutputStream(f)) { doc.writeTo(fos); }
             }
             Toast.makeText(this, "Saved PDF in Downloads: " + name, Toast.LENGTH_LONG).show();
-        } catch (Exception e) { Toast.makeText(this, "PDF failed: " + e.getMessage(), Toast.LENGTH_SHORT).show(); }
+        } catch (Exception e) { showFriendlyErrorSheet("Could Not Save PDF", "PDF सेव नहीं हुई", explainFriendlyError(e, "Could not save PDF in Downloads. Check phone storage space.", "Downloads में PDF सेव नहीं हो सकी। फोन स्टोरेज जाँचें।"), e, this::saveCurrentAsPdf); }
         finally { doc.close(); }
     }
 
@@ -5718,10 +5933,15 @@ public class MainActivity extends AppCompatActivity {
                     cb.onResult(finalBmp);
                 });
             } catch (Exception e) {
+                final boolean userCancelled = cancelScanRequested || (e.getMessage() != null && e.getMessage().toLowerCase(Locale.US).contains("cancel"));
+                final String friendlyScan = userCancelled
+                        ? tr("Scan cancelled.", "स्कैन रद्द किया गया।")
+                        : explainFriendlyError(e, "Printer scanner did not respond. Check printer Wi-Fi or tap WebScan above.", "प्रिंटर स्कैनर से जवाब नहीं मिला। प्रिंटर का Wi-Fi जाँचें या ऊपर WebScan दबाएँ।");
                 uiHandler.post(() -> {
                     pb.setProgress(0);
-                    st.setText(e.getMessage());
+                    st.setText(friendlyScan);
                     cb.onResult(null);
+                    if (!userCancelled) showFriendlyErrorSheet("Scanner Connection Issue", "स्कैनर में समस्या", friendlyScan, e, null);
                 });
             } finally {
                 // CRITICAL FIX (sane-airscan research): Always release eSCL job so next page never hits HTTP 409!
@@ -5785,7 +6005,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void openInAppPrintSheet() {
-        if (rawBmp == null && pdfRen == null) { Toast.makeText(this, "Pehle file chunein ya scan karein!", Toast.LENGTH_SHORT).show(); return; }
+        if (rawBmp == null && pdfRen == null) { showCoolToast(tr("Open a file or scan first!", "पहले कोई फ़ाइल खोलें या स्कैन करें!")); return; }
         int dupMode = duplexSp.getSelectedItemPosition();
         // 0=Single, 1=Front All Odd, 2=Back All Even Reverse, 3=Back All Even Normal, 4=Auto Manual Duplex
         launchDirectPrintDialog(dupMode, false);
@@ -5901,7 +6121,7 @@ public class MainActivity extends AppCompatActivity {
                     else list.add(idx);
                 }
                 if (rev || reverseEven) Collections.reverse(list);
-                if (list.isEmpty()) throw new Exception("Selected range mein koi page nahi hai!");
+                if (list.isEmpty()) throw new Exception(tr("No pages found in the selected page range.", "चुनी गई पेज रेंज में कोई पेज नहीं है।"));
                 if (cancelPrintRequested) throw new Exception("Job cancelled by user.");
 
                 uiHandler.post(() -> { progTxt.setText("Rendering 300 DPI pages..."); bar.setProgress(28); });
@@ -6036,25 +6256,28 @@ public class MainActivity extends AppCompatActivity {
                     dlg.dismiss();
                     if (dupMode == 4 && !isAutoStep2) {
                         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
-                                .setTitle("कागज़ पलटकर डालें")
-                                .setMessage("Front (Odd: 1, 3, 5...) पेज प्रिंट हो गए हैं। अब प्रिंटेड कागज़ पलटकर ट्रे में डालें, फिर Continue दबाएँ।")
-                                .setPositiveButton("Continue (Back Even)", (d2, w2) -> launchDirectPrintDialog(4, true))
-                                .setNegativeButton("Done", null).show();
+                                .setTitle(tr("Flip Paper & Re-Insert", "कागज़ पलटकर ट्रे में डालें"))
+                                .setMessage(tr("Front (Odd: 1, 3, 5...) pages are printed. Flip the printed stack and place it back in the tray, then tap Continue.",
+                                        "फ्रंट (Odd: 1, 3, 5...) पेज प्रिंट हो गए हैं। अब प्रिंटेड कागज़ पलटकर ट्रे में डालें, फिर Continue दबाएँ।"))
+                                .setPositiveButton(tr("Continue (Back Even)", "आगे बढ़ाएँ (बैक पेज)"), (d2, w2) -> launchDirectPrintDialog(4, true))
+                                .setNegativeButton(tr("Done", "हो गया"), null).show();
                     } else if (dupMode == 1) {
                         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
-                                .setTitle("Front Pages Printed!")
-                                .setMessage("सभी Front (Odd) पेज प्रिंट हो गए हैं। क्या अब कागज़ पलटकर Back (Even Reverse) पेज प्रिंट करने हैं?")
-                                .setPositiveButton("Print Back Pages Now", (d2, w2) -> { duplexSp.setSelection(2); launchDirectPrintDialog(2, false); })
-                                .setNegativeButton("Done & Clear", (d2, w2) -> clearWorkspaceForNewPrint()).show();
+                                .setTitle(tr("Front Pages Printed!", "फ्रंट पेज प्रिंट हो गए!"))
+                                .setMessage(tr("All front (odd) pages have been sent. Flip the pages and print the back (even reverse) pages now?",
+                                        "सभी फ्रंट (Odd) पेज प्रिंट हो गए हैं। क्या अब कागज़ पलटकर बैक (Even Reverse) पेज प्रिंट करने हैं?"))
+                                .setPositiveButton(tr("Print Back Pages", "बैक पेज प्रिंट करें"), (d2, w2) -> { duplexSp.setSelection(2); launchDirectPrintDialog(2, false); })
+                                .setNegativeButton(tr("Done & Clear", "पूरा हुआ (साफ़ करें)"), (d2, w2) -> clearWorkspaceForNewPrint()).show();
                     } else {
                         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
-                                .setTitle("Print Finished!")
-                                .setMessage(finalSheets.size() + " sheet(s) sent to " + printerName + ".\n\nनया प्रिंट करने के लिए 'New Print (Clear)' दबाएँ।")
-                                .setPositiveButton("New Print (Clear)", (d2, w2) -> {
+                                .setTitle(tr("Print Sent!", "प्रिंट भेज दिया गया!"))
+                                .setMessage(tr(finalSheets.size() + " sheet(s) sent to " + printerName + ".\n\nTap 'New Print' to clear the screen for your next document.",
+                                        printerName + " पर " + finalSheets.size() + " शीट भेज दी गई हैं।\n\nनया प्रिंट करने के लिए 'नया प्रिंट (साफ़ करें)' दबाएँ।"))
+                                .setPositiveButton(tr("New Print (Clear)", "नया प्रिंट (साफ़ करें)"), (d2, w2) -> {
                                     clearWorkspaceForNewPrint();
-                                    Toast.makeText(this, "Screen cleared! Ready for new print.", Toast.LENGTH_SHORT).show();
+                                    showCoolToast(tr("Ready for your next print!", "अगले प्रिंट के लिए स्क्रीन तैयार है!"));
                                 })
-                                .setNegativeButton("Keep File", null).show();
+                                .setNegativeButton(tr("Keep File", "फ़ाइल रहने दें"), null).show();
                     }
                 });
             } catch (OutOfMemoryError oom) {
@@ -6066,10 +6289,18 @@ public class MainActivity extends AppCompatActivity {
                     if (cancelBtn != null) { cancelBtn.setEnabled(false); cancelBtn.setAlpha(0.45f); }
                 });
             } catch (Throwable e) {
+                final boolean wasCancelled = cancelPrintRequested || (e.getMessage() != null && e.getMessage().toLowerCase(Locale.US).contains("cancel"));
+                final String friendlyMsg = wasCancelled
+                        ? tr("Print job cancelled.", "प्रिंट रद्द कर दिया गया।")
+                        : explainFriendlyError(e, "Could not send print job. Check that your printer is ON and connected to the same Wi-Fi.", "प्रिंट नहीं भेजा जा सका। जाँचें कि प्रिंटर ON है और उसी Wi-Fi से जुड़ा है।");
                 uiHandler.post(() -> {
-                    progTxt.setText("Status: " + e.getMessage());
+                    progTxt.setText(friendlyMsg);
                     if (startBtn != null) { startBtn.setEnabled(true); startBtn.setAlpha(1f); }
                     if (cancelBtn != null) { cancelBtn.setEnabled(false); cancelBtn.setAlpha(0.45f); }
+                    if (!wasCancelled) {
+                        showFriendlyErrorSheet("Print Could Not Complete", "प्रिंट पूरा नहीं हो पाया", friendlyMsg, e,
+                                startBtn != null ? () -> startBtn.performClick() : null);
+                    }
                 });
             } finally {
                 activePrintConn = null;
@@ -6753,20 +6984,37 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void openHelpAndCleaningDialog() {
-        String guide = "1. Wi-Fi Direct Setup (HP Smart Tank 589):\n"
-                + "• Printer ON karein aur Wi-Fi + Information (i) button 3 sec dabayein — Information Page print hoga jisme Wi-Fi Direct Name & Password (usually 12345678) aur PIN likha hota hai.\n"
-                + "• Phone ke Wi-Fi mein 'DIRECT-xx-HP Smart Tank 580' connect karein.\n"
-                + "• Aman Print mein 'Wi-Fi Direct' tab chunein (IP: 192.168.223.1).\n\n"
-                + "2. Printhead Cleaning (Lines Cut Ya Color Fika Aaye To):\n"
-                + "• Pehle 'Ink & Status -> Nozzle Check' print karke dekhein kaunsa color missing hai.\n"
-                + "• Phir usi dialog mein HP EWS kholein (PIN auto-fill ho jayega) -> Tools -> Print Quality Toolbox -> Clean Printheads.\n"
-                + "• Printer buttons se bhi: Power button dabaye rakhein, Cancel (X) 2 baar aur Resume 1 baar dabayein.\n\n"
-                + "3. Paper Jam / Tray Empty Fix:\n"
-                + "• Rear/front access door kholkar atka hua paper dono haathon se seedha bahar nikalein, tray mein paper seedha rakhein aur Resume button dabayein.";
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
-                .setTitle("HP Smart Tank 589 — Cleaning & Wi-Fi Guide")
-                .setMessage(guide)
-                .setPositiveButton("Got It", null).show();
+        SheetBundle sb = createModernSheet(
+                tr("Printer Setup & Cleaning Help", "प्रिंटर सेटअप व सफ़ाई गाइड"),
+                tr("HP Smart Tank 589 & Wi-Fi/USB Printers", "HP Smart Tank 589 व Wi-Fi/USB प्रिंटर"), false);
+        String guide = tr(
+                "1. Wi-Fi Direct Setup (No Router Needed):\n"
+                        + "• Turn printer ON and hold Wi-Fi + Information (i) buttons for 3 seconds to print the Info Page with Wi-Fi Direct password (usually 12345678) and PIN.\n"
+                        + "• Connect your phone's Wi-Fi to 'DIRECT-xx-HP Smart Tank 580'.\n"
+                        + "• In Aman Print → Printer tab, pick 'Wi-Fi Direct' (IP: 192.168.223.1).\n\n"
+                        + "2. Printhead Cleaning (Missing Lines or Faded Colors):\n"
+                        + "• Tap 'Nozzle Check' in the Printer tab to check which color is missing.\n"
+                        + "• Open 'HP EWS & PIN' → Tools → Print Quality Toolbox → Clean Printheads.\n"
+                        + "• Or on the printer: hold Power, press Cancel (X) twice and Resume once.\n\n"
+                        + "3. Paper Jam / Tray Empty:\n"
+                        + "• Open the rear/front door, gently pull jammed paper straight out with both hands, reload neat paper, and press Resume.",
+                "1. Wi-Fi Direct सेटअप (बिना राउटर):\n"
+                        + "• प्रिंटर चालू करें और Wi-Fi + Information (i) बटन 3 सेकंड दबाएँ — एक पेज प्रिंट होगा जिस पर Wi-Fi Direct पासवर्ड (आमतौर पर 12345678) और PIN लिखा होगा।\n"
+                        + "• फोन के Wi-Fi में 'DIRECT-xx-HP Smart Tank 580' से जुड़ें।\n"
+                        + "• Aman Print के Printer टैब में 'Wi-Fi Direct' चुनें (IP: 192.168.223.1)।\n\n"
+                        + "2. प्रिंटहेड सफ़ाई (लाइन कट रही हो या रंग फीका हो):\n"
+                        + "• पहले Printer टैब से 'Nozzle Check' प्रिंट करके देखें कौन सा रंग कम आ रहा है।\n"
+                        + "• फिर 'HP EWS & PIN' खोलें → Tools → Print Quality Toolbox → Clean Printheads चलाएँ।\n"
+                        + "• प्रिंटर बटन से: Power दबाए रखें, Cancel (X) 2 बार और Resume 1 बार दबाएँ।\n\n"
+                        + "3. पेपर जाम / ट्रे खाली:\n"
+                        + "• पीछे/आगे का ढक्कन खोलकर फँसा कागज़ दोनों हाथों से सीधा बाहर निकालें, ट्रे में सीधा कागज़ रखें और Resume बटन दबाएँ।");
+        TextView tv = new TextView(this);
+        tv.setText(guide); tv.setTextSize(13); tv.setLineSpacing(dp(3), 1f);
+        tv.setTextColor(darkUi ? Color.parseColor("#E2E8F0") : Color.parseColor("#1E293B"));
+        sb.body.addView(tv);
+        sb.footer.setVisibility(View.VISIBLE);
+        sb.footer.addView(makeAccentCta(tr("Got It", "समझ गया"), v -> sb.sheet.dismiss()));
+        sb.sheet.show();
     }
 
     // =========================================================================
@@ -6933,7 +7181,7 @@ public class MainActivity extends AppCompatActivity {
                     if (savedUri != null) loadUri(savedUri);
                 });
             } catch (Exception e) {
-                uiHandler.post(() -> Toast.makeText(this, "Photos->PDF Error: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                showFriendlyErrorSheet("Photos to PDF Failed", "फ़ोटो से PDF नहीं बनी", explainFriendlyError(e, "Could not create PDF from these photos. Check storage space and try again.", "इन फ़ोटो से PDF नहीं बन पाई। स्टोरेज जाँचकर फिर कोशिश करें।"), e, null);
             } finally { doc.close(); }
         });
     }
@@ -6970,7 +7218,7 @@ public class MainActivity extends AppCompatActivity {
                     if (savedUri != null) loadUri(savedUri);
                 });
             } catch (Exception e) {
-                uiHandler.post(() -> Toast.makeText(this, "Merge failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                showFriendlyErrorSheet("PDF Merge Failed", "PDF जुड़ नहीं पाई", explainFriendlyError(e, "Could not merge these PDFs. Make sure none of them are password-locked.", "ये PDF जुड़ नहीं पाईं। जाँचें कि कोई फ़ाइल पासवर्ड से लॉक न हो।"), e, null);
             } finally { outDoc.close(); }
         });
     }
@@ -7050,7 +7298,7 @@ public class MainActivity extends AppCompatActivity {
                 writePdfDocumentToDownloads(doc, fn);
                 uiHandler.post(() -> Toast.makeText(this, "Saved in Downloads: " + fn, Toast.LENGTH_LONG).show());
             } catch (Exception e) {
-                uiHandler.post(() -> Toast.makeText(this, "Save PDF failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                showFriendlyErrorSheet("PDF Save Failed", "PDF सेव नहीं हुई", explainFriendlyError(e, "Could not save the PDF. Check free storage and try again.", "PDF सेव नहीं हो पाई। फोन स्टोरेज जाँचकर फिर कोशिश करें।"), e, null);
             } finally { doc.close(); }
         });
     }
@@ -7287,7 +7535,7 @@ public class MainActivity extends AppCompatActivity {
                 final int finalKb = Math.max(1, bestBytes.length / 1024);
                 uiHandler.post(() -> Toast.makeText(this, "Saved (" + finalKb + " KB) in Pictures/AmanPrint/" + name, Toast.LENGTH_LONG).show());
             } catch (Exception e) {
-                uiHandler.post(() -> Toast.makeText(this, "Compress failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                showFriendlyErrorSheet("Photo Compress Failed", "फ़ोटो छोटी नहीं हो पाई", explainFriendlyError(e, "Could not shrink this photo. Please try again.", "यह फ़ोटो कंप्रेस नहीं हो सकी। कृपया फिर कोशिश करें।"), e, null);
             }
         });
     }
@@ -7340,7 +7588,7 @@ public class MainActivity extends AppCompatActivity {
                     if (savedUri != null) loadUri(savedUri);
                 });
             } catch (Exception e) {
-                uiHandler.post(() -> Toast.makeText(this, "Scan PDF failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                showFriendlyErrorSheet("Scan PDF Failed", "स्कैन PDF सेव नहीं हुई", explainFriendlyError(e, "Could not save the scanned PDF. Check phone storage space.", "स्कैन PDF सेव नहीं हो सकी। फोन स्टोरेज जाँचें।"), e, this::saveScanBatchAsPdf);
             } finally { doc.close(); }
         });
     }
@@ -7417,7 +7665,7 @@ public class MainActivity extends AppCompatActivity {
                     promptPdfPasswordAndUnlock(lockedUri);
                 });
             } catch (Exception e) {
-                uiHandler.post(() -> Toast.makeText(this, "Unlock failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                showFriendlyErrorSheet("PDF Unlock Failed", "PDF अनलॉक नहीं हुई", explainFriendlyError(e, "Could not unlock this PDF. Please check the password and try again.", "यह PDF अनलॉक नहीं हो सकी। कृपया पासवर्ड जाँचकर दोबारा कोशिश करें।"), e, null);
             } finally {
                 try { if (pdDoc != null) pdDoc.close(); } catch (Exception ignored) {}
             }
@@ -7551,14 +7799,14 @@ public class MainActivity extends AppCompatActivity {
                         });
                     } catch (Throwable e) {
                         if (e instanceof OutOfMemoryError) System.gc();
-                        uiHandler.post(() -> Toast.makeText(this, "AI Cutout error: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                        showFriendlyErrorSheet("AI Cutout Issue", "AI बैकग्राउंड कटआउट नहीं हुआ", explainFriendlyError(e, "Could not cut out the background on this photo. Try a clearer portrait photo.", "इस फ़ोटो का बैकग्राउंड कट नहीं हो सका। कृपया साफ़ पोर्ट्रेट फ़ोटो चुनें।"), e, () -> runMlKitBackgroundCutout(targetBgColor));
                     } finally {
                         try { segmenter.close(); } catch (Exception ignored) {}
                     }
                 }))
                 .addOnFailureListener(e -> {
                     try { segmenter.close(); } catch (Exception ignored) {}
-                    Toast.makeText(this, "AI Cutout failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                    showFriendlyErrorSheet("AI Cutout Unavailable", "AI कटआउट नहीं चल पाया", explainFriendlyError(e, "AI model could not process this photo right now. Please try again.", "AI मॉडल अभी यह फ़ोटो प्रोसेस नहीं कर पाया। कृपया फिर कोशिश करें।"), e, () -> runMlKitBackgroundCutout(targetBgColor));
                 });
     }
 
@@ -7590,7 +7838,7 @@ public class MainActivity extends AppCompatActivity {
                 })
                 .addOnFailureListener(e -> {
                     try { rec.close(); } catch (Exception ignored) {}
-                    Toast.makeText(this, "OCR failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                    showFriendlyErrorSheet("Text Scan Failed", "टेक्स्ट स्कैन नहीं हुआ", explainFriendlyError(e, "Could not read text from this page. Make sure the photo is sharp and well-lit.", "इस पेज का टेक्स्ट पढ़ा नहीं जा सका। साफ़ और रोशनी वाली फ़ोटो से फिर कोशिश करें।"), e, () -> runMlKitOcr(hindiMode));
                 });
     }
 
@@ -7740,7 +7988,7 @@ public class MainActivity extends AppCompatActivity {
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
             } catch (Throwable e) {
                 if (e instanceof OutOfMemoryError) System.gc();
-                Toast.makeText(this, "Capture failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                showFriendlyErrorSheet("Web Capture Failed", "वेब पेज कैप्चर नहीं हुआ", explainFriendlyError(e, "Could not capture this webpage. Wait for it to finish loading and try again.", "यह वेब पेज कैप्चर नहीं हो सका। पेज पूरा लोड होने के बाद फिर कोशिश करें।"), e, null);
             }
         }));
         box.addView(ctrlRow);
@@ -7795,7 +8043,7 @@ public class MainActivity extends AppCompatActivity {
                     Toast.makeText(this, "Downloaded & ready to print!", Toast.LENGTH_SHORT).show();
                 });
             } catch (Exception e) {
-                uiHandler.post(() -> Toast.makeText(this, "Download failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                showFriendlyErrorSheet("Download Failed", "डाउनलोड नहीं हुआ", explainFriendlyError(e, "Could not download this link. Check your internet connection and verify the URL.", "यह लिंक डाउनलोड नहीं हो सका। इंटरनेट कनेक्शन और लिंक जाँचें।"), e, null);
             }
         });
     }
@@ -7865,7 +8113,7 @@ public class MainActivity extends AppCompatActivity {
             applyEditsToPreview();
             updateLoadedUiState(headerTitle + " QR Poster Ready — Tap PRINT NOW");
         } catch (Exception e) {
-            Toast.makeText(this, "QR error: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            showFriendlyErrorSheet("QR Poster Error", "QR पोस्टर नहीं बना", explainFriendlyError(e, "Could not generate the QR poster. Check the entered text and try again.", "QR पोस्टर नहीं बन सका। लिखा गया टेक्स्ट जाँचकर फिर कोशिश करें।"), e, null);
         }
     }
 
@@ -7994,7 +8242,7 @@ public class MainActivity extends AppCompatActivity {
                     sbUpd.sheet.show();
                 });
             } catch (Exception e) {
-                uiHandler.post(() -> Toast.makeText(this, "Update check failed (check internet): " + e.getMessage(), Toast.LENGTH_LONG).show());
+                showFriendlyErrorSheet("Update Check Failed", "अपडेट जाँच नहीं हो सकी", explainFriendlyError(e, "Could not reach GitHub right now. Turn ON mobile data or Wi-Fi and try again.", "अभी GitHub से कनेक्शन नहीं हो पाया। इंटरनेट चालू करके फिर कोशिश करें।"), e, this::checkAppUpdateFromGitHub);
             }
         });
     }
