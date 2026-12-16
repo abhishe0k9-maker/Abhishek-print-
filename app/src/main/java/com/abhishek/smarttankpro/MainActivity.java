@@ -405,7 +405,7 @@ public class MainActivity extends AppCompatActivity {
                 return pi.versionName.trim();
             }
         } catch (Exception ignored) {}
-        return "5.4";
+        return "5.5";
     }
 
     private long getInstalledUpdateTimeMs() {
@@ -440,7 +440,8 @@ public class MainActivity extends AppCompatActivity {
         }
         if (low.contains("timeout") || low.contains("timed out") || low.contains("econnrefused")
                 || low.contains("enetunreach") || low.contains("ehostunreach") || low.contains("unknownhost")
-                || low.contains("connectexception") || low.contains("failed to connect") || low.contains("socket")) {
+                || low.contains("connectexception") || low.contains("failed to connect") || low.contains("socket")
+                || low.contains("broken pipe") || low.contains("connection reset")) {
             return tr("Could not connect to the printer or network. Check that your printer is ON and your phone is on the same Wi-Fi or Wi-Fi Direct.",
                     "प्रिंटर या नेटवर्क से कनेक्शन नहीं हो पाया। जाँचें कि प्रिंटर चालू (ON) है और फोन उसी Wi-Fi या Wi-Fi Direct से जुड़ा है।");
         }
@@ -5764,18 +5765,41 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception ignored) {}
     }
 
-    private void clearStuckEsclJobs(String baseUrl) {
+    private boolean clearStuckEsclJobs(String baseUrl) {
+        boolean clearedAny = false;
         try {
             String statusXml = fetchPrinterXml(baseUrl + "/eSCL/ScannerStatus");
-            if (statusXml == null) return;
+            if (statusXml == null) return false;
             Matcher m = Pattern.compile("<[^>]*JobUri>([^<]+)</[^>]*JobUri>").matcher(statusXml);
             while (m.find()) {
                 String jobUri = m.group(1).trim();
                 if (jobUri.isEmpty()) continue;
                 String fullUrl = jobUri.startsWith("http") ? jobUri : (baseUrl + (jobUri.startsWith("/") ? jobUri : "/" + jobUri));
                 deleteEsclJob(fullUrl);
+                clearedAny = true;
             }
+            if (clearedAny) Thread.sleep(500);
         } catch (Exception ignored) {}
+        return clearedAny;
+    }
+
+    private int pickClosestSupportedDpi(String capsXml, int requestedDpi) {
+        if (capsXml == null || capsXml.isEmpty()) return requestedDpi;
+        List<Integer> supported = new ArrayList<>();
+        Matcher m = Pattern.compile("<[^>]*XResolution>(\\d+)</[^>]*XResolution>").matcher(capsXml);
+        while (m.find()) {
+            try {
+                int v = Integer.parseInt(m.group(1).trim());
+                if (v >= 75 && v <= 1200 && !supported.contains(v)) supported.add(v);
+            } catch (Exception ignored) {}
+        }
+        if (supported.isEmpty()) return requestedDpi;
+        if (supported.contains(requestedDpi)) return requestedDpi;
+        int best = supported.get(0);
+        for (int v : supported) {
+            if (Math.abs(v - requestedDpi) < Math.abs(best - requestedDpi)) best = v;
+        }
+        return best;
     }
 
     private void runEsclScanPro(String ip, int colorChoice, int dpi, int regionPreset, boolean isPreview,
@@ -5799,91 +5823,100 @@ public class MainActivity extends AppCompatActivity {
                 clearStuckEsclJobs(activeBase);
                 if (cancelScanRequested) throw new Exception(tr("Scan cancelled.", "स्कैन रद्द किया गया।"));
 
-                String ver = "2.5";
+                String ver = "2.63";
                 int maxW = 2480, maxH = 3500;
-                int useDpi = dpi;
+                boolean supportsFormatExt = true;
+                boolean supportsPwgFormat = true;
+                boolean supportsDocumentIntent = true;
                 if (capsXml != null) {
                     Matcher mv = Pattern.compile("<[^>]*Version>([^<]+)</[^>]*Version>").matcher(capsXml);
                     if (mv.find()) ver = mv.group(1).trim();
                     Matcher mw = Pattern.compile("<[^>]*MaxWidth>(\\d+)</[^>]*MaxWidth>").matcher(capsXml);
-                    if (mw.find()) maxW = Math.min(2550, Integer.parseInt(mw.group(1)));
+                    if (mw.find()) maxW = Math.max(300, Math.min(2550, Integer.parseInt(mw.group(1))));
                     Matcher mh = Pattern.compile("<[^>]*MaxHeight>(\\d+)</[^>]*MaxHeight>").matcher(capsXml);
-                    if (mh.find()) maxH = Math.min(3508, Integer.parseInt(mh.group(1)));
-                    // Fallback DPI if 600 DPI is not supported by this firmware
-                    if (useDpi == 600 && !capsXml.contains(">600<")) useDpi = 300;
-                    if (useDpi == 150 && !capsXml.contains(">150<")) useDpi = capsXml.contains(">200<") ? 200 : 300;
+                    if (mh.find()) maxH = Math.max(300, Math.min(3508, Integer.parseInt(mh.group(1))));
+                    supportsFormatExt = capsXml.contains("DocumentFormatExt");
+                    supportsPwgFormat = capsXml.contains("DocumentFormat>");
+                    supportsDocumentIntent = capsXml.contains(">Document<");
                 }
+                int useDpi = pickClosestSupportedDpi(capsXml, dpi);
 
                 // Region Preset dimensions in eSCL ThreeHundredthsOfInches (300 units = 1 inch)
                 int regW = maxW, regH = maxH;
-                if (regionPreset == 1) { // ID Card / Top-Left Half-A4 (~12cm x 16cm -> super fast scan!)
+                if (regionPreset == 1) { // ID Card / Top-Left Half-A4
                     regW = Math.min(maxW, 1450);
                     regH = Math.min(maxH, 1850);
-                } else if (regionPreset == 2) { // 4x6 Photo (1200 x 1800)
+                } else if (regionPreset == 2) { // 4x6 Photo
                     regW = Math.min(maxW, 1220);
                     regH = Math.min(maxH, 1820);
-                } else if (regionPreset == 3) { // Letter (2550 x 3300)
+                } else if (regionPreset == 3) { // Letter
                     regW = Math.min(maxW, 2550);
                     regH = Math.min(maxH, 3300);
                 }
 
                 String colorStr = (colorChoice == 0) ? "RGB24" : "Grayscale8";
-                // Research finding: omit Document intent for Color scans so HP never forces grayscale!
-                String intentXml = isPreview ? "<scan:Intent>Preview</scan:Intent>"
-                        : (colorChoice == 0 ? "<scan:Intent>Photo</scan:Intent>" : "<scan:Intent>Document</scan:Intent>");
-
                 String regionXml = "<pwg:ScanRegions><pwg:ScanRegion>"
                         + "<pwg:ContentRegionUnits>escl:ThreeHundredthsOfInches</pwg:ContentRegionUnits>"
                         + "<pwg:Height>" + regH + "</pwg:Height><pwg:Width>" + regW + "</pwg:Width>"
                         + "<pwg:XOffset>0</pwg:XOffset><pwg:YOffset>0</pwg:YOffset>"
                         + "</pwg:ScanRegion></pwg:ScanRegions>";
 
-                String xmlRegion = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                // Payload 1: Strict eSCL 2.6+ (Mopria / Apple AirScan) — uses DocumentFormatExt + ScanRegions, NO conflicting Photo Intent!
+                String xmlEscl26 = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
                         + "<scan:ScanSettings xmlns:scan=\"http://schemas.hp.com/imaging/escl/2011/05/03\" xmlns:pwg=\"http://www.pwg.org/schemas/2012/12/pwg\">"
                         + "<pwg:Version>" + ver + "</pwg:Version>"
-                        + intentXml + regionXml
+                        + regionXml
                         + "<scan:InputSource>Platen</scan:InputSource>"
                         + "<scan:ColorMode>" + colorStr + "</scan:ColorMode>"
                         + "<scan:XResolution>" + useDpi + "</scan:XResolution>"
                         + "<scan:YResolution>" + useDpi + "</scan:YResolution>"
-                        + "<pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat>"
+                        + (supportsFormatExt ? "<scan:DocumentFormatExt>image/jpeg</scan:DocumentFormatExt>" : "<pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat>")
                         + "</scan:ScanSettings>";
 
-                String xmlMinimal = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                // Payload 2: eSCL 2.6+ with Document/Preview Intent + both Format tags
+                String safeIntent = isPreview ? "<scan:Intent>Preview</scan:Intent>"
+                        : (supportsDocumentIntent ? "<scan:Intent>Document</scan:Intent>" : "");
+                String xmlEsclIntent = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
                         + "<scan:ScanSettings xmlns:scan=\"http://schemas.hp.com/imaging/escl/2011/05/03\" xmlns:pwg=\"http://www.pwg.org/schemas/2012/12/pwg\">"
                         + "<pwg:Version>" + ver + "</pwg:Version>"
+                        + safeIntent + regionXml
                         + "<scan:InputSource>Platen</scan:InputSource>"
                         + "<scan:ColorMode>" + colorStr + "</scan:ColorMode>"
                         + "<scan:XResolution>" + useDpi + "</scan:XResolution>"
                         + "<scan:YResolution>" + useDpi + "</scan:YResolution>"
-                        + "<pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat>"
+                        + (supportsPwgFormat ? "<pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat>" : "")
+                        + (supportsFormatExt ? "<scan:DocumentFormatExt>image/jpeg</scan:DocumentFormatExt>" : "")
                         + "</scan:ScanSettings>";
 
-                String xmlLegacy = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                // Payload 3: Universal 200 DPI Platen without ScanRegions (works on all HP Smart Tank models)
+                int safe200 = pickClosestSupportedDpi(capsXml, 200);
+                String xmlSafe200 = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
                         + "<scan:ScanSettings xmlns:scan=\"http://schemas.hp.com/imaging/escl/2011/05/03\" xmlns:pwg=\"http://www.pwg.org/schemas/2012/12/pwg\">"
-                        + "<pwg:Version>2.0</pwg:Version>"
+                        + "<pwg:Version>" + ver + "</pwg:Version>"
                         + "<scan:InputSource>Platen</scan:InputSource>"
                         + "<scan:ColorMode>" + colorStr + "</scan:ColorMode>"
-                        + "<scan:XResolution>300</scan:XResolution>"
-                        + "<scan:YResolution>300</scan:YResolution>"
-                        + "<pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat>"
+                        + "<scan:XResolution>" + safe200 + "</scan:XResolution>"
+                        + "<scan:YResolution>" + safe200 + "</scan:YResolution>"
+                        + "<scan:DocumentFormatExt>image/jpeg</scan:DocumentFormatExt>"
                         + "</scan:ScanSettings>";
 
                 uiHandler.post(() -> { st.setText(tr("Sending scan command to HP 589...", "HP 589 को स्कैन कमांड भेज रहे हैं...")); pb.setProgress(28); });
 
-                // If specific sub-region (ID/4x6/Letter) chosen, try region XML first; otherwise minimal first!
-                String[] payloads = (regionPreset > 0) ? new String[]{xmlRegion, xmlMinimal, xmlLegacy}
-                        : new String[]{xmlMinimal, xmlRegion, xmlLegacy};
+                String[] payloads = new String[]{xmlEscl26, xmlEsclIntent, xmlSafe200};
                 String loc = null;
                 String usedBase = activeBase;
                 StringBuilder errs = new StringBuilder();
                 boolean got403 = false;
 
+                // Try activeBase first, then other protocols
+                List<String> orderedBases = new ArrayList<>();
+                orderedBases.add(activeBase);
+                for (String b : bases) if (!orderedBases.contains(b)) orderedBases.add(b);
+
                 outerLoop:
                 for (String payload : payloads) {
-                    for (String b : bases) {
+                    for (String b : orderedBases) {
                         if (cancelScanRequested) throw new Exception(tr("Scan cancelled.", "स्कैन रद्द किया गया।"));
-                        // Try normal Host first, then HP localhost quirk (from sane-airscan research)
                         for (boolean useLocalhostQuirk : new boolean[]{false, true}) {
                             String[] res = postEsclWithReason(b + "/eSCL/ScanJobs", payload, useLocalhostQuirk);
                             if (res[0] != null) {
@@ -5892,11 +5925,12 @@ public class MainActivity extends AppCompatActivity {
                                 break outerLoop;
                             } else {
                                 if ("HTTP 403".equals(res[1]) || "HTTP 401".equals(res[1])) got403 = true;
-                                errs.append(res[1]).append(" ");
+                                errs.append(res[1]);
+                                if (res.length > 2 && !res[2].isEmpty()) errs.append("(").append(res[2]).append(")");
+                                errs.append(" ");
                                 if ("HTTP 409".equals(res[1]) || "HTTP 503".equals(res[1])) {
                                     clearStuckEsclJobs(b);
                                 }
-                                // Only retry localhost quirk on 400/403/404, not on connection timeout
                                 if (!"HTTP 400".equals(res[1]) && !"HTTP 403".equals(res[1]) && !"HTTP 404".equals(res[1])) break;
                             }
                         }
@@ -5989,10 +6023,22 @@ public class MainActivity extends AppCompatActivity {
             }
             try (OutputStream os = c.getOutputStream()) { os.write(xml.getBytes(StandardCharsets.UTF_8)); }
             int code = c.getResponseCode();
-            if (code == 201) return new String[]{c.getHeaderField("Location"), "OK"};
-            return new String[]{null, "HTTP " + code};
+            if (code == 201) return new String[]{c.getHeaderField("Location"), "OK", ""};
+            String errBody = "";
+            try (InputStream es = c.getErrorStream()) {
+                if (es != null) {
+                    byte[] buf = new byte[512];
+                    int r = es.read(buf);
+                    if (r > 0) {
+                        errBody = new String(buf, 0, r, StandardCharsets.UTF_8)
+                                .replaceAll("<[^>]+>", " ").replaceAll("\\s+", " ").trim();
+                        if (errBody.length() > 90) errBody = errBody.substring(0, 90);
+                    }
+                }
+            } catch (Exception ignored) {}
+            return new String[]{null, "HTTP " + code, errBody};
         } catch (Exception e) {
-            return new String[]{null, e.getClass().getSimpleName()};
+            return new String[]{null, e.getClass().getSimpleName(), ""};
         }
     }
 
@@ -6240,32 +6286,53 @@ public class MainActivity extends AppCompatActivity {
                     boolean printed = false;
                     String lastErr = "";
 
-                    if (driverFmts.isEmpty() || driverFmts.contains("application/pdf")) {
+                    // Only send Native PDF when printer explicitly advertises application/pdf support
+                    // (HP Smart Tank 589 uses PWG-Raster / URF / JPEG and resets TCP sockets on PDF!)
+                    if (driverFmts.contains("application/pdf")) {
                         try {
                             if (cancelPrintRequested) throw new Exception("Job cancelled.");
-                            uiHandler.post(() -> { progTxt.setText("Sending Native PDF to HP 589..."); bar.setProgress(68); });
+                            uiHandler.post(() -> { progTxt.setText("Sending Native PDF to HP 589..."); bar.setProgress(65); });
                             byte[] pdfBytes = buildSheetsPdfBytes(finalSheets, ptW, ptH);
                             byte[] pkt = buildIppPacket(printerIp, pdfBytes, "application/pdf", isColor, qualVal);
-                            sendIpp(printerIp, pkt);
+                            sendIpp(printerIp, pkt, null, 65, 95);
                             printed = true;
-                        } catch (Exception ex) { lastErr = "PDF: " + ex.getMessage(); }
+                        } catch (Exception ex) {
+                            lastErr = "PDF: " + ex.getMessage();
+                            try { Thread.sleep(450); } catch (Exception ignored) {}
+                        }
                     }
 
+                    // Primary path for HP Smart Tank 589: PWG-Raster with fixed-length paced 16 KB TCP streaming
                     if (!printed && !cancelPrintRequested) {
-                        try {
-                            uiHandler.post(() -> { progTxt.setText("Sending 300 DPI PWG-Raster to HP 589..."); bar.setProgress(78); });
-                            byte[] pwgData = buildPwgRaster(finalSheets, isColor, dpi, ptW, ptH, qualVal);
-                            byte[] pkt = buildIppPacket(printerIp, pwgData, "image/pwg-raster", isColor, qualVal);
-                            sendIpp(printerIp, pkt);
-                            printed = true;
-                        } catch (Exception ex) { lastErr = "PWG: " + ex.getMessage(); }
+                        for (int attempt = 1; attempt <= 2 && !printed && !cancelPrintRequested; attempt++) {
+                            final int att = attempt;
+                            try {
+                                uiHandler.post(() -> {
+                                    progTxt.setText(att == 1
+                                            ? tr("Encoding " + finalSheets.size() + " sheet(s) at 300 DPI...", finalSheets.size() + " शीट तैयार हो रही हैं...")
+                                            : tr("Retrying connection to HP 589...", "प्रिंटर से दोबारा जुड़ रहे हैं..."));
+                                    bar.setProgress(58);
+                                });
+                                byte[] pwgData = buildPwgRaster(finalSheets, isColor, dpi, ptW, ptH, qualVal);
+                                if (cancelPrintRequested) throw new Exception("Job cancelled.");
+                                byte[] pkt = buildIppPacket(printerIp, pwgData, "image/pwg-raster", isColor, qualVal);
+                                pwgData = null; // Free intermediate buffer before network transfer
+                                sendIpp(printerIp, pkt, progTxt, 62, 95);
+                                printed = true;
+                            } catch (Exception ex) {
+                                lastErr = "PWG: " + ex.getMessage();
+                                if (attempt == 1 && !cancelPrintRequested) {
+                                    try { Thread.sleep(700); } catch (Exception ignored) {}
+                                }
+                            }
+                        }
                     }
 
                     if (!printed && !cancelPrintRequested && finalSheets.size() == 1) {
                         try {
                             uiHandler.post(() -> { progTxt.setText("Sending Direct JPEG to HP 589..."); bar.setProgress(88); });
                             byte[] pkt = buildIppPacket(printerIp, finalSheets.firstJpeg(), "image/jpeg", isColor, qualVal);
-                            sendIpp(printerIp, pkt);
+                            sendIpp(printerIp, pkt, progTxt, 88, 96);
                             printed = true;
                         } catch (Exception ex) { lastErr = "JPEG: " + ex.getMessage(); }
                     }
@@ -6340,7 +6407,12 @@ public class MainActivity extends AppCompatActivity {
             if (pdfRen != null) {
                 PdfRenderer.Page p = pdfRen.openPage(idx);
                 try {
-                    base = Bitmap.createBitmap(p.getWidth() * 3, p.getHeight() * 3, Bitmap.Config.ARGB_8888);
+                    int pw = Math.max(1, p.getWidth());
+                    int ph = Math.max(1, p.getHeight());
+                    float scale = 3f;
+                    int maxSide = Math.max(pw, ph);
+                    if (maxSide * scale > 3508f) scale = 3508f / maxSide;
+                    base = Bitmap.createBitmap(Math.max(1, Math.round(pw * scale)), Math.max(1, Math.round(ph * scale)), Bitmap.Config.ARGB_8888);
                     base.eraseColor(Color.WHITE);
                     p.render(base, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
                 } finally { p.close(); }
@@ -6463,12 +6535,38 @@ public class MainActivity extends AppCompatActivity {
         return ipp.toByteArray();
     }
 
-    private void sendIpp(String ip, byte[] ippPacket) throws Exception {
-        HttpURLConnection c = openPrinterHttp("http://" + ip + ":631/ipp/print", "POST", 6000, 30000);
+    private void sendIpp(String ip, byte[] ippPacket, TextView progTxt, int startPct, int endPct) throws Exception {
+        HttpURLConnection c = openPrinterHttp("http://" + ip + ":631/ipp/print", "POST", 8000, 45000);
         activePrintConn = c;
         c.setDoOutput(true);
+        c.setUseCaches(false);
+        c.setFixedLengthStreamingMode(ippPacket.length);
         c.setRequestProperty("Content-Type", "application/ipp");
-        try (OutputStream os = c.getOutputStream()) { os.write(ippPacket); }
+        c.setRequestProperty("Connection", "close");
+        try (OutputStream os = c.getOutputStream()) {
+            int total = ippPacket.length;
+            int off = 0;
+            int lastPct = startPct;
+            while (off < total) {
+                if (cancelPrintRequested) throw new Exception("Job cancelled by user.");
+                int chunk = Math.min(16384, total - off);
+                os.write(ippPacket, off, chunk);
+                off += chunk;
+                if ((off & 65535) == 0 || off >= total) {
+                    os.flush();
+                    int pct = startPct + Math.round(((float) off / Math.max(1, total)) * (endPct - startPct));
+                    if (pct > lastPct && progTxt != null) {
+                        lastPct = pct;
+                        final int fp = pct;
+                        final int sentMb = Math.max(1, off / (1024 * 1024));
+                        final int totMb = Math.max(1, total / (1024 * 1024));
+                        uiHandler.post(() -> progTxt.setText(tr(
+                                "Sending to printer... " + fp + "% (" + sentMb + "/" + totMb + " MB)",
+                                "प्रिंटर को भेज रहे हैं... " + fp + "% (" + sentMb + "/" + totMb + " MB)")));
+                    }
+                }
+            }
+        }
         int code = c.getResponseCode();
         if (code < 200 || code >= 300) throw new Exception("Printer HTTP " + code);
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
